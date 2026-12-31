@@ -19,18 +19,18 @@ window.FAMILY_HUB_CONFIG = {
   /* [1] Supabase 프로젝트 주소
      Supabase 대시보드 > Project Settings > API 에서 "Project URL" 복사
      예: "https://abcdefghijklmnop.supabase.co" */
-  SUPABASE_URL: "",
+  SUPABASE_URL: "https://ybypgubqnanjrjopfrke.supabase.co",
 
   /* [2] Supabase 공개(anon public) 키
      같은 화면의 "anon public" 키를 복사해서 붙여넣기
      ※ service_role 키는 절대 여기에 넣지 마세요! (서버 전용 비밀 키예요) */
-  SUPABASE_ANON_KEY: "",
+  SUPABASE_ANON_KEY: "sb_publishable_mwvQqx8toM9bJkxAR0lGWQ_ZGXue7Qc",
 
   /* [3] 우리 가족만 아는 코드 (영문 소문자·숫자·하이픈, 공백 없이)
      Supabase 테이블의 family_code 칸에 이 값이 저장돼요.
      다른 가족과 구분하는 이름표 같은 값이니, 남이 쉽게 못 맞히는 코드로 정하세요.
      비워 두면 기본값 "our-family"가 돼요.  예: "byun-family-2026" */
-  FAMILY_CODE: "",
+  FAMILY_CODE: "byun-family-2026",
 
   /* [4] (선택) YouTube Data API 키 — 구독자 수 자동 불러오기 전용
      Google Cloud Console > YouTube Data API v3 사용 설정 > API 키 만들기
