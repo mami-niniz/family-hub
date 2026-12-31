@@ -1398,6 +1398,38 @@ body.lightbox-open { overflow: hidden; }
 }
 .ai-hint { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #A0662C; background: #FFF6E8; border-radius: 10px; padding: 5px 9px; margin-top: 4px; font-weight: 600; flex: 0 0 auto; }
 
+/* 📊 오늘 AI 사용량 — YouTube Studio 스타일 초슬림 가로 막대 (2줄 · 전체 약 24~28px) */
+.ai-quota {
+  flex: 0 0 auto;
+  display: flex; flex-direction: column; gap: 3px;
+  width: 100%;
+  margin: 0;
+  padding: 3px 2px 4px;
+  border: 0; border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  font-family: inherit;
+  transition: opacity .12s ease;
+}
+.ai-quota:active { opacity: .72; }
+.ai-quota:focus-visible { outline: 2px solid #2F80ED; outline-offset: 1px; }
+.ai-quota-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; line-height: 1.05; }
+.ai-quota-label { font-size: 10.5px; font-weight: 700; color: var(--muted); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ai-quota-count { flex: 0 0 auto; font-size: 10.5px; font-weight: 800; color: #2A5BB8; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ai-quota-track { position: relative; display: block; width: 100%; height: 4.5px; border-radius: 999px; background: #EAE3DB; overflow: hidden; }
+.ai-quota-fill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2F80ED 0%, #3EA6FF 60%, #35D0C0 100%);
+  transition: width .55s cubic-bezier(.22, .8, .3, 1), background .3s ease;
+}
+.ai-quota.warn .ai-quota-count { color: #B96400; }
+.ai-quota.warn .ai-quota-fill { background: linear-gradient(90deg, #F2994A 0%, #F5A623 100%); }
+.ai-quota.hot .ai-quota-count { color: #C43B3B; }
+.ai-quota.hot .ai-quota-fill { background: linear-gradient(90deg, #EB5757 0%, #F26B4D 100%); }
+
 .ai-messages {
   flex: 1 1 auto;
   min-height: 0;

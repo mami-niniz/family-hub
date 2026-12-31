@@ -19,6 +19,16 @@ const MAX_CONTEXT_CHARS = 14000;
 const MAX_MESSAGES = 12;
 const MAX_MESSAGE_CHARS = 1500;
 
+/* ---- 일일 사용량(한도) 그래프 ----
+   · Gemini 무료 등급 기준 하루 500회(RPD). 매일 태평양 자정(= 한국 17:00, 서머타임 땐 16:00)에 리셋.
+   · 가족 모두가 같은 카운터(ai_usage_daily)를 함께 씁니다. (Supabase REST · 공개 publishable 키만 사용)
+   · env.SUPABASE_URL / env.SUPABASE_ANON_KEY 가 있으면 그 값을 먼저 쓰고, 없으면 config.js 와 같은 공개 값으로 폴백. */
+const DEFAULT_DAILY_LIMIT = 500;
+const DEFAULT_FAMILY_CODE = 'byun-family-2026';
+const FALLBACK_SUPABASE_URL = 'https://ybypgubqnanjrjopfrke.supabase.co';
+const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_mwvQqx8toM9bJkxAR0lGWQ_ZGXue7Qc';
+const USAGE_TABLE = 'ai_usage_daily';
+
 /* 무료 등급에서 google_search 그라운딩이 막혔을 때 잠시 재시도를 쉬는 시간 */
 const GROUNDING_COOLDOWN_MS = 10 * 60 * 1000;
 let groundingCooldownUntil = 0;
@@ -316,7 +326,7 @@ async function callGemini({ apiKey, model, messages, context, today, weatherText
   if (!resp.ok) {
     const detail = data && data.error && data.error.message ? String(data.error.message) : `HTTP ${resp.status}`;
     console.error('[family-hub ai] Gemini error', resp.status, detail);
-    if (resp.status === 429) return { error: '오늘은 무료 사용 한도를 넘었어요. 잠시 후 다시 시도해 주세요.' };
+    if (resp.status === 429) return { error: '오늘은 Gemini 무료 사용 한도를 넘었어요. 잠시 후 다시 시도해 주세요.', quotaExceeded: true };
     if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
       return { error: 'Gemini API 키나 모델 설정을 확인해 주세요. (' + detail.slice(0, 120) + ')' };
     }
@@ -334,6 +344,117 @@ async function callGemini({ apiKey, model, messages, context, today, weatherText
   return { reply: reply.slice(0, 4000), model: modelName, grounded: grounded };
 }
 
+/* ---------------- 일일 사용량 (태평양 자정 기준 · Supabase ai_usage_daily) ---------------- */
+function getPacificDateKey(now = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(now);
+  } catch (e) {
+    const t = new Date(now.getTime() - 8 * 3600 * 1000);
+    return t.toISOString().slice(0, 10);
+  }
+}
+
+/* 다음 태평양 자정이 몇 시(한국 시간, 0~23)인지 계산 (PST 17시 · PDT 16시) */
+function getResetHourKst(now = new Date()) {
+  try {
+    const parts = {};
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles', hour12: false, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
+    }).formatToParts(now).forEach((p) => { parts[p.type] = p.value; });
+    const hr = Number(parts.hour) % 24;
+    const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), hr, Number(parts.minute), Number(parts.second));
+    const offsetMs = asUtc - Math.floor(now.getTime() / 1000) * 1000;
+    const nextMidnightUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + 1, 0, 0, 0) - offsetMs;
+    return new Date(nextMidnightUtc + 9 * 3600 * 1000).getUTCHours();
+  } catch (e) {
+    return 17;
+  }
+}
+
+function sbConfig(env) {
+  const url = String((env && (env.SUPABASE_URL || env.SUPABASE_PROJECT_URL)) || '').trim().replace(/\/+$/, '') || FALLBACK_SUPABASE_URL;
+  const key = String((env && (env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY)) || '').trim() || FALLBACK_SUPABASE_ANON_KEY;
+  return { url, key };
+}
+
+function cleanFamilyCode(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(s) ? s : DEFAULT_FAMILY_CODE;
+}
+
+function dailyLimit(env) {
+  const n = Number(env && env.GEMINI_DAILY_LIMIT);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_DAILY_LIMIT;
+}
+
+function buildUsage(used, limit, quotaDate, resetHourKst) {
+  const u = Math.max(0, Math.floor(Number(used) || 0));
+  return { used: u, limit, remaining: Math.max(0, limit - u), quotaDate, resetHourKst };
+}
+
+async function readUsage(env, familyCode, now = new Date()) {
+  const { url, key } = sbConfig(env);
+  const quotaDate = getPacificDateKey(now);
+  const limit = dailyLimit(env);
+  const resetHourKst = getResetHourKst(now);
+  const headers = { apikey: key, Authorization: 'Bearer ' + key, Accept: 'application/json' };
+  try {
+    const q = `${url}/rest/v1/${USAGE_TABLE}?family_code=eq.${encodeURIComponent(familyCode)}&quota_date=eq.${encodeURIComponent(quotaDate)}&select=count`;
+    const r = await fetch(q, { headers });
+    if (!r.ok) return null;
+    const rows = await r.json();
+    const used = Array.isArray(rows) && rows[0] ? Number(rows[0].count) || 0 : 0;
+    return { ok: true, usage: buildUsage(used, limit, quotaDate, resetHourKst) };
+  } catch (e) {
+    console.warn('[family-hub ai] usage read failed', e && e.message);
+    return null;
+  }
+}
+
+async function bumpUsage(env, familyCode, now = new Date()) {
+  const { url, key } = sbConfig(env);
+  const quotaDate = getPacificDateKey(now);
+  const limit = dailyLimit(env);
+  const resetHourKst = getResetHourKst(now);
+  const headers = { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Accept: 'application/json' };
+  try {
+    /* 1) SQL 함수(increment_ai_usage)로 원자적 +1 */
+    const rpc = await fetch(`${url}/rest/v1/rpc/increment_ai_usage`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ p_family_code: familyCode, p_quota_date: quotaDate })
+    });
+    if (rpc.ok) {
+      let v = null;
+      try { v = await rpc.json(); } catch (e) { v = null; }
+      const n = Array.isArray(v) ? Number(v[0]) : Number(v);
+      if (Number.isFinite(n) && n >= 0) return { ok: true, usage: buildUsage(n, limit, quotaDate, resetHourKst) };
+    }
+    /* 2) 폴백: 현재 값 읽고 +1 upsert (가족 규모의 가벼운 동시성) */
+    const cur = await fetch(`${url}/rest/v1/${USAGE_TABLE}?family_code=eq.${encodeURIComponent(familyCode)}&quota_date=eq.${encodeURIComponent(quotaDate)}&select=count`, { headers });
+    let used = 0;
+    if (cur.ok) {
+      const rows = await cur.json();
+      used = Array.isArray(rows) && rows[0] ? Number(rows[0].count) || 0 : 0;
+    }
+    const next = used + 1;
+    const up = await fetch(`${url}/rest/v1/${USAGE_TABLE}?on_conflict=family_code,quota_date`, {
+      method: 'POST',
+      headers: Object.assign({}, headers, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify({ family_code: familyCode, quota_date: quotaDate, count: next, updated_at: new Date().toISOString() })
+    });
+    if (!up.ok) return null;
+    return { ok: true, usage: buildUsage(next, limit, quotaDate, resetHourKst) };
+  } catch (e) {
+    console.warn('[family-hub ai] usage bump failed', e && e.message);
+    return null;
+  }
+}
+
 function jsonResponse(status, obj) {
   return new Response(JSON.stringify(obj), {
     status,
@@ -342,6 +463,20 @@ function jsonResponse(status, obj) {
       'Cache-Control': 'no-store'
     }
   });
+}
+
+/* GET /api/chat?usage=1&familyCode=... → 오늘 사용량 { ok, used, limit, remaining, quotaDate, resetHourKst } */
+export async function onRequestGet(context) {
+  const { request, env } = context;
+  let url = null;
+  try { url = new URL(request.url); } catch (e) { url = null; }
+  if (!url || url.searchParams.get('usage') !== '1') {
+    return jsonResponse(400, { ok: false, error: 'usage=1 로 오늘 사용량을 조회하거나, POST로 질문을 보내 주세요.' });
+  }
+  const familyCode = cleanFamilyCode(url.searchParams.get('familyCode'));
+  const res = await readUsage(env, familyCode);
+  if (!res || !res.ok) return jsonResponse(200, { ok: false, error: 'usage_unavailable' });
+  return jsonResponse(200, Object.assign({ ok: true }, res.usage));
 }
 
 /* ---------------- Cloudflare Pages Function ---------------- */
@@ -369,6 +504,15 @@ export async function onRequestPost(context) {
     return jsonResponse(400, { error: '질문 내용이 비어 있어요.' });
   }
 
+  const familyCode = cleanFamilyCode(body.familyCode);
+  const limit = dailyLimit(env);
+
+  /* 오늘 가족 합산 사용량이 한도에 닿았으면 Gemini를 부르지 않고 안내 */
+  const before = await readUsage(env, familyCode);
+  if (before && before.ok && before.usage.used >= limit) {
+    return jsonResponse(429, { error: '오늘 AI 사용 한도(' + limit + '회)를 다 썼어요. 초기화되면 다시 쓸 수 있어요.', usage: before.usage });
+  }
+
   const lastUser = messages[messages.length - 1];
   const weatherText = await getWeatherText(lastUser ? lastUser.content : '');
 
@@ -381,6 +525,16 @@ export async function onRequestPost(context) {
     weatherText
   });
 
-  if (result.error) return jsonResponse(502, { error: result.error });
-  return jsonResponse(200, { reply: result.reply, model: result.model || model, grounded: !!result.grounded, weather: !!weatherText });
+  if (result.error) {
+    const cur = await readUsage(env, familyCode);
+    const payload = { error: result.error };
+    if (cur && cur.ok) payload.usage = cur.usage;
+    return jsonResponse(result.quotaExceeded ? 429 : 502, payload);
+  }
+
+  /* Gemini 응답 성공(200) 직후 오늘 카운트 +1 */
+  const bump = await bumpUsage(env, familyCode);
+  const payload = { reply: result.reply, model: result.model || model, grounded: !!result.grounded, weather: !!weatherText };
+  if (bump && bump.ok) payload.usage = bump.usage;
+  return jsonResponse(200, payload);
 }

@@ -303,6 +303,53 @@ drop policy if exists "chat_media_anon_delete" on storage.objects;
 create policy "chat_media_anon_delete" on storage.objects for delete to anon, authenticated using (bucket_id = 'chat-media');
 
 -- =====================================================================
+-- 4-3. AI 일일 사용량 카운터 (우리 집 AI 한도 그래프 · /api/chat)
+--    · 가족 모두가 오늘(태평양 자정 기준 = 한국 17:00, 서머타임 땐 16:00 리셋) 함께 쓰는 카운트
+--    · 서버 함수(functions/api/chat.js)가 anon publishable 키로 읽고 +1 해요.
+-- =====================================================================
+create table if not exists public.ai_usage_daily (
+  family_code text not null,
+  quota_date text not null,
+  count integer not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (family_code, quota_date)
+);
+
+alter table public.ai_usage_daily enable row level security;
+
+drop policy if exists "family_hub_anon_all" on public.ai_usage_daily;
+create policy "family_hub_anon_all" on public.ai_usage_daily
+  for all to anon, authenticated using (true) with check (true);
+
+grant select, insert, update, delete on public.ai_usage_daily to anon, authenticated;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'ai_usage_daily'
+  ) then
+    alter publication supabase_realtime add table public.ai_usage_daily;
+  end if;
+end $$;
+
+-- 오늘 카운트를 원자적으로 +1 하고 새 값을 돌려주는 함수 (POST /rest/v1/rpc/increment_ai_usage)
+create or replace function public.increment_ai_usage(p_family_code text, p_quota_date text)
+returns integer
+language sql
+security invoker
+set search_path = public
+as $$
+  insert into public.ai_usage_daily (family_code, quota_date, count, updated_at)
+  values (p_family_code, p_quota_date, 1, now())
+  on conflict (family_code, quota_date)
+  do update set count = public.ai_usage_daily.count + 1, updated_at = now()
+  returning count;
+$$;
+
+grant execute on function public.increment_ai_usage(text, text) to anon, authenticated;
+
+-- =====================================================================
 -- 5. (선택) 예시 데이터 INSERT — 5인 가족 이름을 미리 넣고 싶을 때만 주석을 풀어 실행하세요.
 --    ※ 앱은 "family_members 가 비어 있으면" 처음 열릴 때 기본 5인 가족(엄마·아빠·첫째·둘째·셋째)을
 --      자동으로 넣어 줘요. 그래서 보통은 이 부분을 실행하지 않아도 됩니다!

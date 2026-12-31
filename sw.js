@@ -11,7 +11,7 @@
 'use strict';
 
 // 캐시 버전 (앱 화면은 캐시하지 않지만, 새 버전 배포 시 신호용으로 올려 둬요)
-const SW_VERSION = '2026-12-31-event-repeat';
+const SW_VERSION = '2026-12-31-ai-quota';
 const APP_TITLE = '우리 가족 허브';
 const DEFAULT_ICON = './icons/icon-192.png';
 const DEFAULT_BADGE = './icons/badge-72.png';

@@ -434,6 +434,8 @@
   let aiMessages = loadAiChat();
   let aiBusy = false;
   let aiTtsOn = settings.ttsOn !== false;
+  let aiUsage = null;          // 오늘 AI 사용량 { used, limit, remaining, quotaDate, resetHourKst }
+  let aiUsageLoading = false;
   let speechSupported = false;
   let listening = false;
   let recognition = null;
@@ -2126,7 +2128,7 @@
     renderAll();
     ensureActiveTabVisible();
     if (id === 'chat') requestAnimationFrame(scrollChatToBottom);
-    if (id === 'ai') requestAnimationFrame(scrollAIMessages);
+    if (id === 'ai') { requestAnimationFrame(scrollAIMessages); refreshAiUsage(); }
   }
 
   function openSettings() {
@@ -4404,6 +4406,69 @@
     dom.aiMic.textContent = listening ? '⏹' : '🎤';
     dom.aiMic.setAttribute('aria-label', listening ? '음성 인식 멈추기' : '마이크로 말해서 보내기');
     dom.aiSend.disabled = aiBusy;
+    renderAiQuota();
+  }
+
+  /* ---------- 오늘 AI 사용량 (한도 그래프 · YouTube Studio 스타일 가로 막대) ---------- */
+  const AI_QUOTA_DEFAULT_LIMIT = 500;
+  function aiQuotaResetHour() {
+    const h = aiUsage && aiUsage.resetHourKst;
+    return (Number.isFinite(Number(h)) && h !== null && h !== '') ? Number(h) : 17;
+  }
+  function aiQuotaHourText() {
+    const hour = aiQuotaResetHour();
+    return (hour < 10 ? '0' : '') + hour + ':00';
+  }
+  function applyAiUsage(usage) {
+    if (!usage || typeof usage !== 'object') return;
+    const limit = Number(usage.limit) > 0 ? Math.floor(Number(usage.limit)) : AI_QUOTA_DEFAULT_LIMIT;
+    const used = Math.max(0, Math.floor(Number(usage.used) || 0));
+    const rh = Number(usage.resetHourKst);
+    aiUsage = {
+      used: used,
+      limit: limit,
+      remaining: Math.max(0, limit - used),
+      quotaDate: usage.quotaDate || (aiUsage && aiUsage.quotaDate) || '',
+      resetHourKst: (usage.resetHourKst !== undefined && usage.resetHourKst !== null && Number.isFinite(rh)) ? rh : 17
+    };
+    renderAiQuota();
+  }
+  function renderAiQuota() {
+    if (!dom.aiQuotaBar) return;
+    const limit = aiUsage ? aiUsage.limit : AI_QUOTA_DEFAULT_LIMIT;
+    const used = aiUsage ? aiUsage.used : 0;
+    const rawPct = limit > 0 ? (used / limit) * 100 : 0;
+    const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
+    const hourText = aiQuotaHourText();
+    if (dom.aiQuotaLabel) dom.aiQuotaLabel.textContent = '오늘 AI 사용량 (' + hourText + ' 리셋)';
+    if (dom.aiQuotaCount) dom.aiQuotaCount.textContent = used + ' / ' + limit + '회 (' + pct + '%)';
+    if (dom.aiQuotaFill) dom.aiQuotaFill.style.width = (used > 0 ? Math.max(rawPct, 1.2) : 0).toFixed(1).replace(/\.0$/, '') + '%';
+    dom.aiQuotaBar.classList.toggle('warn', pct >= 70 && pct < 90);
+    dom.aiQuotaBar.classList.toggle('hot', pct >= 90);
+    dom.aiQuotaBar.setAttribute('aria-label', '오늘 AI 사용량 ' + used + ' / ' + limit + '회, ' + pct + '퍼센트. 매일 ' + hourText + '에 초기화');
+    dom.aiQuotaBar.title = '매일 한국시간 ' + hourText + '(태평양 자정)에 초기화 · 분당 15회 제한';
+  }
+  async function refreshAiUsage() {
+    if (isLocalDevEnv()) { renderAiQuota(); return; }
+    if (aiUsageLoading) return;
+    aiUsageLoading = true;
+    try {
+      const res = await fetch('/api/chat?usage=1&familyCode=' + encodeURIComponent(FAMILY_CODE), { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok && data.used !== undefined) applyAiUsage(data);
+        else renderAiQuota();
+      } else {
+        renderAiQuota();
+      }
+    } catch (e) {
+      console.warn('AI usage fetch failed', e);
+    } finally {
+      aiUsageLoading = false;
+    }
+  }
+  function showAiQuotaInfo() {
+    toast('📊 매일 한국시간 ' + aiQuotaHourText() + '(태평양 자정)에 초기화돼요 · 분당 15회까지 쓸 수 있어요', 'long');
   }
 
   function scrollAIMessages() {
@@ -4461,6 +4526,7 @@
         const payload = {
           messages: aiChatForApi(),
           context: buildFamilyContext(),
+          familyCode: FAMILY_CODE,
           today: todayStr()
         };
         const res = await fetch('/api/chat', {
@@ -4474,7 +4540,9 @@
           reply = data.reply.trim();
           source = 'gemini';
           ui.aiServerMode = 'gemini';
+          if (data.usage) applyAiUsage(data.usage);
         } else {
+          if (data && data.usage) applyAiUsage(data.usage);
           const reason = data && data.error ? data.error : ('HTTP ' + res.status);
           note = '⚠️ 서버 AI: ' + String(reason).slice(0, 120);
         }
@@ -5397,6 +5465,7 @@
       'chore-date-label', 'chore-today-btn', 'chore-summary', 'chore-list',
       'games-summary', 'games-board', 'yt-summary', 'yt-filter', 'yt-basis', 'yt-list',
       'study-filter', 'study-body', 'ai-badge', 'ai-tts-toggle', 'ai-stop-tts', 'ai-hint', 'ai-messages', 'ai-form', 'ai-mic', 'ai-input', 'ai-send',
+      'ai-quota-bar', 'ai-quota-label', 'ai-quota-count', 'ai-quota-fill',
       'settings-body', 'welcome-overlay', 'welcome-members', 'lock-overlay', 'lock-form', 'lock-input', 'lock-error', 'lock-forgot', 'overlay-root', 'toast-root'];
     ids.forEach(id => {
       dom[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
@@ -5425,6 +5494,7 @@
       try {
         if (adapter && typeof adapter.resync === 'function') Promise.resolve(adapter.resync()).catch(() => {});
       } catch (e) { /* ignore */ }
+      if (ui.tab === 'ai' && !ui.settingsOpen) refreshAiUsage();
     });
 
     /* 채팅 입력 */
@@ -5485,6 +5555,7 @@
     if (dom.aiMic) dom.aiMic.addEventListener('click', toggleVoiceInput);
     if (dom.aiTtsToggle) dom.aiTtsToggle.addEventListener('click', toggleTTS);
     if (dom.aiStopTts) dom.aiStopTts.addEventListener('click', stopSpeaking);
+    if (dom.aiQuotaBar) dom.aiQuotaBar.addEventListener('click', showAiQuotaInfo);
 
     /* 잠금 화면 */
     if (dom.lockForm) dom.lockForm.addEventListener('submit', handleLockSubmit);
@@ -5584,6 +5655,7 @@
     else ui.tab = 'chat';
     showView(ui.tab);
     renderAll();
+    if (ui.tab === 'ai') refreshAiUsage();
     NOTIFY.init();   // 알림음 파일 확인 + 서비스 워커(sw.js) 등록 (file://·http 에서는 조용히 건너뜀)
 
     if (settings.pinEnabled && !isSessionUnlocked()) {
