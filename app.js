@@ -3162,6 +3162,7 @@
     }
     const up = ytUploadsText(data);
     if (up) parts.push(up);
+    else if (data.uploads90d == null) parts.push('최근 90일 업로드는 지금 못 불러왔어요(잠시 후 🔄 다시)');
     if (data.totalVideos != null) parts.push('총 동영상 ' + fmtNum(data.totalVideos) + '개');
     return '✅ ' + (data.title || name) + ' — ' + parts.join(' · ');
   }

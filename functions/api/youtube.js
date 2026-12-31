@@ -443,9 +443,16 @@ export async function handleYoutube(request) {
   const info = parseChannelPage(html, res.url || target.fetchUrl);
   if (!info) return errorMessage('채널 정보를 찾지 못했어요. 채널 주소(@핸들)를 확인해 주세요.', 404);
 
-  /* ② 최근 90일 업로드 수: RSS 먼저 → 안 되면 /videos 탭 */
+  /* ② 최근 90일 업로드 수: RSS 먼저 → 안 되면 /videos 탭 → 둘 다 실패하면 잠깐 쉬었다가 한 번 더 */
   let up = null;
   try { up = await fetchUploadsFromRss(info.channelId); } catch (e) { up = null; }
+  if (!up) {
+    try { up = await fetchUploadsFromVideosTab(info.handle, info.channelId); } catch (e) { up = null; }
+  }
+  if (!up) {
+    await new Promise(resolve => setTimeout(resolve, 350));
+    try { up = await fetchUploadsFromRss(info.channelId); } catch (e) { up = null; }
+  }
   if (!up) {
     try { up = await fetchUploadsFromVideosTab(info.handle, info.channelId); } catch (e) { up = null; }
   }
