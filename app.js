@@ -4439,13 +4439,14 @@
     const used = aiUsage ? aiUsage.used : 0;
     const rawPct = limit > 0 ? (used / limit) * 100 : 0;
     const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
+    const pctText = (used > 0 && pct === 0) ? (Math.round(rawPct * 10) / 10) + '%' : pct + '%';
     const hourText = aiQuotaHourText();
     if (dom.aiQuotaLabel) dom.aiQuotaLabel.textContent = '오늘 AI 사용량 (' + hourText + ' 리셋)';
-    if (dom.aiQuotaCount) dom.aiQuotaCount.textContent = used + ' / ' + limit + '회 (' + pct + '%)';
+    if (dom.aiQuotaCount) dom.aiQuotaCount.textContent = used + ' / ' + limit + '회 (' + pctText + ')';
     if (dom.aiQuotaFill) dom.aiQuotaFill.style.width = (used > 0 ? Math.max(rawPct, 1.2) : 0).toFixed(1).replace(/\.0$/, '') + '%';
     dom.aiQuotaBar.classList.toggle('warn', pct >= 70 && pct < 90);
     dom.aiQuotaBar.classList.toggle('hot', pct >= 90);
-    dom.aiQuotaBar.setAttribute('aria-label', '오늘 AI 사용량 ' + used + ' / ' + limit + '회, ' + pct + '퍼센트. 매일 ' + hourText + '에 초기화');
+    dom.aiQuotaBar.setAttribute('aria-label', '오늘 AI 사용량 ' + used + ' / ' + limit + '회, ' + pctText + '. 매일 ' + hourText + '에 초기화');
     dom.aiQuotaBar.title = '매일 한국시간 ' + hourText + '(태평양 자정)에 초기화 · 분당 15회 제한';
   }
   async function refreshAiUsage() {
