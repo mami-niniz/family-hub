@@ -51,6 +51,35 @@
   const COLOR_PRESETS = ['#E8618C', '#F26B4D', '#F59E0B', '#EAB308', '#10B981', '#14B8A6', '#3B82F6', '#6366F1', '#8B5CF6', '#A855F7', '#64748B'];
   const EMOJI_PRESETS = ['🌷', '🧢', '🦊', '🐰', '🐥', '👩', '👨', '👧', '👦', '🧒', '👶', '👵', '👴', '🐻', '🐼', '🐨', '🐯', '🦁', '🐶', '🐱', '🌟', '🍀', '🎈', '🚀', '⚽', '🎨', '🎮', '📚', '🎵', '🍕', '🍓', '🐣', '🐵', '🐒', '🐧', '🐸', '🐹'];
 
+  /* ---------- 채팅 미디어(사진·파일) 설정 ----------
+     · Supabase Storage 공개 버킷 chat-media (10MB 제한, family_code 폴더 안에 저장)
+     · 사진은 브라우저 <canvas>로 최대 1600px · JPEG 0.82 품질로 자동 압축 */
+  const CHAT_MEDIA_BUCKET = 'chat-media';
+  const CHAT_FILE_MAX = 10 * 1024 * 1024;
+  const IMG_MAX_DIM = 1600;
+  const IMG_JPEG_QUALITY = 0.82;
+  const DANGEROUS_EXT = ['exe', 'apk', 'aab', 'bat', 'cmd', 'com', 'msi', 'scr', 'sh', 'bash', 'ps1', 'vbs', 'vbe', 'js', 'mjs', 'cjs', 'jar', 'hta', 'dll', 'reg', 'lnk', 'pif', 'wsf', 'wsh', 'app', 'dmg'];
+
+  /* 이모지 피커 내장 목록 (외부 CDN 없음) — 자주 탭은 최근에 고른 이모지가 자동으로 쌓여요 */
+  function emojiList(str) { return String(str || '').trim().split(/\s+/); }
+  const EMOJI_DEFAULT_RECENT = emojiList('❤️ 😂 😊 👍 🙏 🥰 😍 😘 🎉 🔥 ✨ 😭');
+  const EMOJI_CATEGORIES = [
+    { id: 'recent', label: '자주', emojis: [] },
+    { id: 'face', label: '표정', emojis: emojiList('😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😜 🤪 🤓 😎 🥳 😏 😔 😢 😭 😤 😡 🤯 😱 😳 🤔 🤫 😴 🥺 😣') },
+    { id: 'heart', label: '하트', emojis: emojiList('❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💕 💞 💓 💗 💖 💝 💔 💯') },
+    { id: 'hand', label: '손', emojis: emojiList('👍 👎 👏 🙌 🙏 🤝 👌 ✌️ 🤞 👋 ✋ 👊 ✊ 🤜 🤛 💪 🫰 🫶 👉 👈 👆 👇') },
+    { id: 'animal', label: '동물', emojis: emojiList('🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐔 🐧 🐦 🦄 🐝 🐞 🦋 🐢 🐬 🐳') },
+    { id: 'food', label: '음식', emojis: emojiList('🍎 🍓 🍊 🍋 🍉 🍇 🍕 🍔 🍟 🍗 🍜 🍣 🍱 🍰 🎂 🍪 🍫 🍦 ☕ 🍵 🥤 🍺 🍷') },
+    { id: 'party', label: '축하', emojis: emojiList('🎉 🎊 🎈 🎁 🌟 ✨ 💫 🎆 🎇 🏆 🥇 👑 🎀 🎵 🎶 💐 🌹 🌺 🌸 🌻') },
+    { id: 'life', label: '생활', emojis: emojiList('🏠 🏡 🚗 🚌 🚇 ✈️ 🚀 🏫 📚 ✏️ 📝 ✅ ❌ ⭕ ❗ ❓ 💡 🔔 ⏰ 📅 📌 📎 💰 🛒 🧹 🧺 🛏️ 🚿 🍳 ☀️ 🌤️ ☁️ 🌈 ❄️ 🌙 ⭐ 🔥 💧') }
+  ];
+
+  /* 단독 이모지 판별용 (1~3개, 공백 제외) — 유니코드 속성 미지원 브라우저에서는 조용히 비활성 */
+  let EMOJI_GRAPHEME_RE = null;
+  try {
+    EMOJI_GRAPHEME_RE = new RegExp('^(?:(?:\\p{Extended_Pictographic}|\\p{Regional_Indicator})(?:[\\uFE0E\\uFE0F\\u20E3\\u200D\\u{1F3FB}-\\u{1F3FF}]|\\p{Extended_Pictographic}|\\p{Regional_Indicator})*|[0-9#*]\\uFE0F?\\u20E3)$', 'u');
+  } catch (e) { EMOJI_GRAPHEME_RE = null; }
+
   /* 대한민국 법정 공휴일 · 대체공휴일 (2026 ~ 2028)
      출처: 우주항공청 「2027년 월력요항」 · 한국천문연구원 달력자료(2026·2027·2028)
      · 2026-04-30 「관공서의 공휴일에 관한 규정」 개정으로 노동절(5/1)·제헌절(7/17)도 공휴일(+대체공휴일)
@@ -369,7 +398,8 @@
     notifyChat: true,                  // 알림 대상: 채팅·공지(📌) (기본 ON)
     notifyChore: true,                 // 알림 대상: 나에게 온 할 일 (기본 ON)
     notifyPoll: true,                  // 알림 대상: 새 식당 투표 (기본 ON)
-    notifySoundChoice: 'lucky-annyeong' // 알림음 선택: lucky-annyeong | lucky-annyeonghaseyo | chime
+    notifySoundChoice: 'lucky-annyeong', // 알림음 선택: lucky-annyeong | lucky-annyeonghaseyo | chime
+    emojiRecent: []                    // 이모지 피커 '자주' 탭 (최근에 고른 이모지)
   };
   let settings = loadSettings();
   let mode = 'local';            // 'local' | 'cloud'
@@ -389,7 +419,16 @@
     roulette: {},
     speaking: false,
     aiServerMode: 'unknown',     // 'unknown' | 'gemini' | 'demo'
-    bootWarning: ''
+    bootWarning: '',
+    /* 채팅 미디어 · 이모지 피커 */
+    emojiOpen: false,
+    emojiTab: 'recent',
+    attachOpen: false,
+    composerAttachment: null,    // 보낼 준비가 된 첨부 { kind, blob, name, size, contentType, previewUrl }
+    composerPreparing: '',       // 사진 압축 중 안내 문구
+    pendingUpload: null,         // 업로드 중 임시 말풍선
+    uploadingMedia: false,
+    lightbox: null
   };
 
   let aiMessages = loadAiChat();
@@ -636,7 +675,20 @@
       async clearContent() {
         CONTENT_TABLES.forEach(t => { state[t] = []; });
         save();
-      }
+      },
+      /* 로컬 체험 모드: 파일을 data URL로 읽어 그대로 저장해요 (미리보기·다운로드 동일 동작) */
+      async uploadMedia(path, blob) {
+        const url = await new Promise((resolve, reject) => {
+          try {
+            const fr = new FileReader();
+            fr.onload = () => resolve(String(fr.result || ''));
+            fr.onerror = () => reject(new Error('파일을 읽지 못했어요.'));
+            fr.readAsDataURL(blob);
+          } catch (e) { reject(new Error('파일을 읽지 못했어요.')); }
+        });
+        return { url: url, path: '' };
+      },
+      async removeMedia() { /* 로컬 모드: data URL은 메시지 행과 함께 사라져요 */ }
     };
   }
 
@@ -821,6 +873,29 @@
           if (res.error) throw toErr(res.error);
           state[t] = [];
         }
+        // 채팅 첨부(사진·파일)도 같이 정리 (실패해도 내용 비우기는 그대로 진행)
+        try {
+          const listed = await sb.storage.from(CHAT_MEDIA_BUCKET).list(FAMILY_CODE, { limit: 1000 });
+          const items = (listed && !listed.error && Array.isArray(listed.data)) ? listed.data.filter(o => o && o.name) : [];
+          if (items.length) await sb.storage.from(CHAT_MEDIA_BUCKET).remove(items.map(o => FAMILY_CODE + '/' + o.name));
+        } catch (e) { /* ignore */ }
+      },
+      /* Supabase Storage 버킷 chat-media 에 업로드 → 공개 URL 반환 */
+      async uploadMedia(path, blob, contentType) {
+        const res = await sb.storage.from(CHAT_MEDIA_BUCKET).upload(path, blob, {
+          contentType: contentType || 'application/octet-stream',
+          upsert: false,
+          cacheControl: '3600'
+        });
+        if (res.error) throw toErr(res.error);
+        const pub = sb.storage.from(CHAT_MEDIA_BUCKET).getPublicUrl(path);
+        const url = (pub && pub.data && pub.data.publicUrl) ? pub.data.publicUrl : '';
+        if (!url) throw new Error('업로드한 파일 주소를 만들지 못했어요.');
+        return { url: url, path: path };
+      },
+      async removeMedia(path) {
+        if (!path) return;
+        try { await sb.storage.from(CHAT_MEDIA_BUCKET).remove([path]); } catch (e) { /* 첨부 정리 실패는 무시 */ }
       }
     };
   }
@@ -1896,7 +1971,7 @@
       kind: 'chat',
       emoji: msg.pinned ? '📌' : emoji,
       title: msg.pinned ? ('📌 공지 · ' + name) : ('💬 ' + name),
-      body: String(msg.text || '').replace(/\s+/g, ' ').slice(0, 90),
+      body: chatPreviewText(msg).slice(0, 90),
       onClick: () => switchTab('chat')
     });
   }
@@ -2048,7 +2123,7 @@
   function updateChatPlaceholder() {
     if (!dom.chatInput) return;
     const m = getCurrentMember();
-    dom.chatInput.placeholder = m ? (m.name + ' — 가족에게 메시지 남기기…') : '가족에게 메시지 남기기…';
+    dom.chatInput.placeholder = m ? (m.name + ' — 메시지 남기기…') : '메시지 남기기…';
   }
 
   let renderScheduled = false;
@@ -2076,11 +2151,408 @@
     renderSettings();
     if (dom.welcomeOverlay && dom.welcomeOverlay.classList.contains('open')) renderWelcomeMembers();
     updateChatPlaceholder();
+    renderEmojiPicker();
+    renderAttachMenu();
+    renderComposerAttachment();
   }
 
   /* ===================================================================
      9. 렌더링 — 채팅
      =================================================================== */
+
+  /* ---------- 채팅 첨부 미디어 도우미 ---------- */
+  function fileExtOf(name) {
+    const m = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || '').trim());
+    return m ? m[1].toLowerCase() : '';
+  }
+  function replaceExt(name, ext) {
+    const s = String(name || '').trim() || 'photo';
+    const base = /\.[^./\\]+$/.test(s) ? s.replace(/\.[^./\\]+$/, '') : s;
+    return base + '.' + ext;
+  }
+  function formatBytes(n) {
+    const v = Number(n) || 0;
+    if (v <= 0) return '';
+    if (v < 1024) return v + ' B';
+    if (v < 1024 * 1024) return Math.round(v / 1024) + ' KB';
+    return (Math.round(v / (1024 * 1024) * 10) / 10) + ' MB';
+  }
+  function fileIconFor(name) {
+    const ext = fileExtOf(name);
+    if (ext === 'pdf') return '📕';
+    if (['doc', 'docx', 'hwp', 'hwpx', 'txt', 'rtf', 'odt', 'md'].indexOf(ext) >= 0) return '📘';
+    if (['xls', 'xlsx', 'csv', 'numbers'].indexOf(ext) >= 0) return '📗';
+    if (['ppt', 'pptx', 'key'].indexOf(ext) >= 0) return '📙';
+    if (['zip', 'rar', '7z', 'tar', 'gz', 'alz', 'egg'].indexOf(ext) >= 0) return '📦';
+    if (['mp3', 'm4a', 'wav', 'ogg', 'flac', 'aac'].indexOf(ext) >= 0) return '🎵';
+    if (['mp4', 'mov', 'avi', 'mkv', 'webm', 'm4v', '3gp'].indexOf(ext) >= 0) return '🎬';
+    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'bmp', 'svg'].indexOf(ext) >= 0) return '🖼️';
+    return '📎';
+  }
+  function chatPreviewText(msg) {
+    const t = String((msg && msg.text) || '').replace(/\s+/g, ' ').trim();
+    if (t) return t;
+    if (msg && msg.attachment_type === 'image') return '📷 사진을 보냈어요';
+    if (msg && msg.attachment_type === 'file') return '📎 ' + ((msg && msg.attachment_name) || '파일');
+    return '';
+  }
+  function splitGraphemes(s) {
+    try {
+      if (window.Intl && typeof Intl.Segmenter === 'function') {
+        const seg = new Intl.Segmenter('ko', { granularity: 'grapheme' });
+        const out = [];
+        for (const part of seg.segment(s)) out.push(part.segment);
+        return out;
+      }
+    } catch (e) { /* fallback */ }
+    return Array.from(s);
+  }
+  function isEmojiOnlyText(text) {
+    if (!EMOJI_GRAPHEME_RE) return false;
+    const s = String(text || '').trim();
+    if (!s) return false;
+    const compact = s.replace(/\s+/g, '');
+    const gs = splitGraphemes(compact);
+    if (!gs.length || gs.length > 3) return false;
+    for (let i = 0; i < gs.length; i++) {
+      if (!EMOJI_GRAPHEME_RE.test(gs[i])) return false;
+    }
+    return true;
+  }
+  function mediaPathFromUrl(url) {
+    const s = String(url || '');
+    if (!s || s.indexOf('data:') === 0) return '';
+    const marker = '/' + CHAT_MEDIA_BUCKET + '/';
+    const idx = s.indexOf(marker);
+    if (idx < 0) return '';
+    let rest = s.slice(idx + marker.length).split('?')[0];
+    try { rest = decodeURIComponent(rest); } catch (e) { /* keep */ }
+    return rest;
+  }
+  function buildMediaPath(name, contentType) {
+    let ext = fileExtOf(name);
+    if (!ext) {
+      const sub = String(contentType || '').split('/')[1] || '';
+      ext = sub.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 8) || 'bin';
+    }
+    const rand = Math.random().toString(36).slice(2, 8);
+    return FAMILY_CODE + '/' + Date.now() + '-' + rand + '.' + ext;
+  }
+
+  /* ---------- 이모지 피커 (😊 버튼) ---------- */
+  function emojiRecentList() {
+    const r = Array.isArray(settings.emojiRecent) ? settings.emojiRecent.filter(Boolean) : [];
+    return r.length ? r.slice(0, 24) : EMOJI_DEFAULT_RECENT.slice();
+  }
+  function pushEmojiRecent(emoji) {
+    const cur = Array.isArray(settings.emojiRecent) ? settings.emojiRecent.filter(Boolean) : [];
+    settings.emojiRecent = [emoji].concat(cur.filter(e => e !== emoji)).slice(0, 24);
+    saveSettings();
+  }
+  function renderEmojiPicker() {
+    if (!dom.emojiPicker) return;
+    dom.emojiPicker.hidden = !ui.emojiOpen;
+    if (dom.chatEmojiBtn) {
+      dom.chatEmojiBtn.classList.toggle('active', !!ui.emojiOpen);
+      dom.chatEmojiBtn.setAttribute('aria-expanded', ui.emojiOpen ? 'true' : 'false');
+    }
+    if (!ui.emojiOpen) return;
+    let cat = EMOJI_CATEGORIES.find(c => c.id === ui.emojiTab);
+    if (!cat) { cat = EMOJI_CATEGORIES[0]; ui.emojiTab = cat.id; }
+    dom.emojiTabs.innerHTML = EMOJI_CATEGORIES.map(c =>
+      '<button type="button" class="emoji-tab' + (c.id === ui.emojiTab ? ' active' : '') + '" role="tab" aria-selected="' + (c.id === ui.emojiTab ? 'true' : 'false') + '" data-action="emoji-tab" data-tab="' + escAttr(c.id) + '">' + esc(c.label) + '</button>'
+    ).join('');
+    const list = cat.id === 'recent' ? emojiRecentList() : cat.emojis;
+    dom.emojiGrid.innerHTML = list.length
+      ? list.map(e => '<button type="button" class="emoji-cell" data-action="emoji-pick" data-emoji="' + escAttr(e) + '" aria-label="' + escAttr(e) + ' 이모지 넣기">' + esc(e) + '</button>').join('')
+      : '<div class="emoji-empty">아직 자주 쓰는 이모지가 없어요.<br>이모지를 탭하면 여기에 모여요!</div>';
+  }
+  function renderAttachMenu() {
+    if (!dom.attachMenu) return;
+    dom.attachMenu.hidden = !ui.attachOpen;
+    if (dom.chatAttachBtn) {
+      dom.chatAttachBtn.classList.toggle('active', !!ui.attachOpen);
+      dom.chatAttachBtn.setAttribute('aria-expanded', ui.attachOpen ? 'true' : 'false');
+    }
+  }
+  function toggleEmojiPicker(force) {
+    const next = typeof force === 'boolean' ? force : !ui.emojiOpen;
+    ui.emojiOpen = next;
+    if (next) ui.attachOpen = false;
+    renderEmojiPicker();
+    renderAttachMenu();
+  }
+  function toggleAttachMenu(force) {
+    const next = typeof force === 'boolean' ? force : !ui.attachOpen;
+    ui.attachOpen = next;
+    if (next) ui.emojiOpen = false;
+    renderAttachMenu();
+    renderEmojiPicker();
+  }
+  /* 커서 위치에 이모지 삽입 (입력창이 이미 포커스일 때만 포커스를 유지해 모바일 키보드가 튀지 않게) */
+  function insertEmoji(emoji) {
+    const el = dom.chatInput;
+    if (!el) return;
+    const wasFocused = document.activeElement === el;
+    let start = el.selectionStart, end = el.selectionEnd;
+    if (typeof start !== 'number' || typeof end !== 'number') { start = el.value.length; end = el.value.length; }
+    if (start > el.value.length) start = el.value.length;
+    if (end > el.value.length) end = el.value.length;
+    if (end < start) end = start;
+    const maxLen = el.maxLength && el.maxLength > 0 ? el.maxLength : 1000;
+    let next = el.value.slice(0, start) + emoji + el.value.slice(end);
+    if (next.length > maxLen) next = next.slice(0, maxLen);
+    el.value = next;
+    const pos = Math.min(start + emoji.length, next.length);
+    try { el.setSelectionRange(pos, pos); } catch (e) { /* ignore */ }
+    if (wasFocused) { try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    autoGrow(el, 120);
+  }
+  function pickEmoji(emoji) {
+    if (!emoji) return;
+    pushEmojiRecent(emoji);
+    insertEmoji(emoji);
+    if (ui.emojiTab === 'recent') renderEmojiPicker();
+  }
+
+  /* ---------- 사진 자동 압축 (최대 1600px · JPEG 0.82) ---------- */
+  function loadImageFromBlob(blob) {
+    return new Promise((resolve, reject) => {
+      let url = '';
+      try { url = URL.createObjectURL(blob); } catch (e) { reject(new Error('이미지를 읽지 못했어요.')); return; }
+      const img = new Image();
+      img.onload = () => resolve({ img: img, url: url });
+      img.onerror = () => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } reject(new Error('이미지를 읽지 못했어요.')); };
+      img.src = url;
+    });
+  }
+  async function prepareImageFile(file) {
+    const type = String(file.type || '').toLowerCase();
+    const origName = file.name || ('photo-' + Date.now() + '.jpg');
+    // GIF는 애니메이션을 살리려고 원본 그대로
+    if (type === 'image/gif') {
+      return { blob: file, name: origName, contentType: 'image/gif', compressed: false };
+    }
+    let loaded = null;
+    try { loaded = await loadImageFromBlob(file); } catch (e) { loaded = null; }
+    if (!loaded) {
+      // 브라우저가 못 읽는 형식(HEIC 등) → 10MB 이하면 원본 그대로 올려요
+      if (file.size <= CHAT_FILE_MAX) {
+        return { blob: file, name: origName, contentType: type || 'application/octet-stream', compressed: false };
+      }
+      throw new Error('사진을 변환하지 못했어요. 10MB 이하 사진을 골라 주세요.');
+    }
+    try {
+      const img = loaded.img;
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!w || !h) throw new Error('사진 크기를 읽지 못했어요.');
+      const maxSide = Math.max(w, h);
+      // 이미 작은 PNG/WebP(투명도 보존)는 그대로
+      if ((type === 'image/png' || type === 'image/webp') && maxSide <= IMG_MAX_DIM && file.size <= 1.2 * 1024 * 1024) {
+        return { blob: file, name: origName, contentType: type, compressed: false };
+      }
+      // 이미 작은 JPEG도 다시 압축하지 않음
+      if (type === 'image/jpeg' && maxSide <= IMG_MAX_DIM && file.size <= 250 * 1024) {
+        return { blob: file, name: origName, contentType: 'image/jpeg', compressed: false };
+      }
+      const scale = Math.min(1, IMG_MAX_DIM / maxSide);
+      const tw = Math.max(1, Math.round(w * scale));
+      const th = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = tw; canvas.height = th;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('사진을 줄이지 못했어요.');
+      ctx.fillStyle = '#ffffff';                 // 투명 PNG → 흰 배경
+      ctx.fillRect(0, 0, tw, th);
+      ctx.imageSmoothingEnabled = true;
+      try { ctx.imageSmoothingQuality = 'high'; } catch (e) { /* ignore */ }
+      ctx.drawImage(img, 0, 0, tw, th);
+      const blob = await new Promise(resolve => { try { canvas.toBlob(resolve, 'image/jpeg', IMG_JPEG_QUALITY); } catch (e) { resolve(null); } });
+      if (!blob) throw new Error('사진을 변환하지 못했어요.');
+      if (blob.size > CHAT_FILE_MAX) throw new Error('사진을 10MB 이하로 줄이지 못했어요. 다른 사진을 골라 주세요.');
+      // 원본이 더 작고 10MB 이하면 원본 유지 (용량이 오히려 커지는 것 방지)
+      if (blob.size >= file.size && file.size <= CHAT_FILE_MAX && type !== 'image/png' && type !== 'image/webp') {
+        return { blob: file, name: origName, contentType: type || 'image/jpeg', compressed: false };
+      }
+      return { blob: blob, name: replaceExt(origName, 'jpg'), contentType: 'image/jpeg', compressed: true };
+    } finally {
+      try { URL.revokeObjectURL(loaded.url); } catch (e) { /* ignore */ }
+    }
+  }
+  function setComposerPreparing(text) {
+    ui.composerPreparing = text || '';
+    renderComposerAttachment();
+  }
+  async function applyImageFile(file) {
+    if (!file) return;
+    if (!getCurrentMember()) { openMemberPicker(); return; }
+    if (file.size > 60 * 1024 * 1024) { toast('사진이 너무 커요. 60MB 이하 사진을 골라 주세요.', 'error'); return; }
+    setComposerPreparing('사진 준비 중…');
+    try {
+      const out = await prepareImageFile(file);
+      if (out.blob.size > CHAT_FILE_MAX) { setComposerPreparing(''); toast('10MB 이하 사진만 보낼 수 있어요', 'error'); return; }
+      setComposerPreparing('');
+      setComposerAttachment({
+        kind: 'image', blob: out.blob, name: out.name, size: out.blob.size,
+        contentType: out.contentType, previewUrl: URL.createObjectURL(out.blob)
+      });
+    } catch (err) {
+      setComposerPreparing('');
+      toast((err && err.message) ? err.message : '사진을 불러오지 못했어요.', 'error');
+    }
+  }
+  function applyAnyFile(file) {
+    if (!file) return;
+    if (!getCurrentMember()) { openMemberPicker(); return; }
+    const ext = fileExtOf(file.name);
+    if (ext && DANGEROUS_EXT.indexOf(ext) >= 0) {
+      toast('안전을 위해 실행 파일(.' + ext + ')은 보낼 수 없어요.', 'error');
+      return;
+    }
+    if (file.size > CHAT_FILE_MAX) { toast('10MB 이하 파일만 보낼 수 있어요', 'error'); return; }
+    if (file.size === 0) { toast('빈 파일은 보낼 수 없어요.', 'error'); return; }
+    setComposerPreparing('');
+    setComposerAttachment({
+      kind: 'file', blob: file, name: file.name || 'file', size: file.size,
+      contentType: file.type || 'application/octet-stream'
+    });
+  }
+
+  /* ---------- 입력바 첨부 미리보기 ---------- */
+  function clearComposerAttachment() {
+    const a = ui.composerAttachment;
+    if (a && a.previewUrl) { try { URL.revokeObjectURL(a.previewUrl); } catch (e) { /* ignore */ } }
+    ui.composerAttachment = null;
+    ui.composerPreparing = '';
+    renderComposerAttachment();
+  }
+  function setComposerAttachment(att) {
+    const prev = ui.composerAttachment;
+    if (prev && prev.previewUrl && prev.previewUrl !== (att && att.previewUrl)) { try { URL.revokeObjectURL(prev.previewUrl); } catch (e) { /* ignore */ } }
+    ui.composerAttachment = att;
+    ui.composerPreparing = '';
+    renderComposerAttachment();
+    if (ui.emojiOpen) toggleEmojiPicker(false);
+  }
+  function renderComposerAttachment() {
+    const el = dom.composerAttach;
+    if (!el) return;
+    if (ui.composerPreparing) {
+      el.hidden = false;
+      el.innerHTML = '<div class="attach-chip preparing"><span class="pending-spin" aria-hidden="true"></span><span class="attach-chip-info"><span class="attach-chip-name">' + esc(ui.composerPreparing) + '</span></span></div>';
+      return;
+    }
+    const a = ui.composerAttachment;
+    if (!a) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    const thumb = (a.kind === 'image' && a.previewUrl)
+      ? '<img class="attach-thumb" src="' + escAttr(a.previewUrl) + '" alt="보낼 사진 미리보기">'
+      : '<span class="attach-ico" aria-hidden="true">' + fileIconFor(a.name) + '</span>';
+    const sub = (a.kind === 'image' ? '사진 · ' : '파일 · ') + (formatBytes(a.size) || '크기 미상');
+    el.innerHTML = '<div class="attach-chip">' + thumb +
+      '<span class="attach-chip-info"><span class="attach-chip-name">' + esc(a.name) + '</span><span class="attach-chip-sub">' + esc(sub) + ' · ➤ 를 누르면 보내요</span></span>' +
+      '<button type="button" class="attach-remove" data-action="attach-remove" aria-label="첨부 취소" title="첨부 취소">✕</button></div>';
+  }
+  function updateComposerBusy() {
+    if (dom.chatSend) dom.chatSend.disabled = !!ui.uploadingMedia;
+  }
+  function pendingUploadHTML() {
+    const pu = ui.pendingUpload;
+    if (!pu) return '';
+    const label = pu.kind === 'image' ? '사진 올리는 중…' : ('파일 올리는 중…');
+    const thumb = (pu.kind === 'image' && pu.previewUrl) ? '<img class="msg-img pending-img" src="' + escAttr(pu.previewUrl) + '" alt="">' : '';
+    return '<div class="msg-row mine msg-pending-row">' +
+      '<div class="msg-main"><div class="msg-line">' +
+        '<div class="bubble bubble-mine has-media pending-bubble">' + thumb +
+          '<div class="msg-pending"><span class="pending-spin" aria-hidden="true"></span><span>' + esc(label) + (pu.kind === 'file' && pu.name ? ' ' + esc(pu.name) : '') + '</span></div>' +
+        '</div>' +
+      '</div></div>' +
+    '</div>';
+  }
+  async function sendAttachmentMessage(att, caption, mine) {
+    ui.uploadingMedia = true;
+    updateComposerBusy();
+    ui.pendingUpload = { id: uid(), kind: att.kind, name: att.name, size: att.size, previewUrl: att.kind === 'image' ? att.previewUrl : '', author_id: settings.currentMemberId };
+    forceChatScroll = true;
+    renderChat();
+    scrollChatToBottom();
+    try {
+      const path = buildMediaPath(att.name, att.contentType);
+      const up = await adapter.uploadMedia(path, att.blob, att.contentType || 'application/octet-stream');
+      await adapter.insert('messages', {
+        author_id: settings.currentMemberId,
+        text: caption ? caption.slice(0, 1000) : '',
+        pinned: false,
+        created_at: nowISO(),
+        attachment_url: up.url,
+        attachment_type: att.kind,
+        attachment_name: att.name,
+        attachment_size: att.size
+      });
+      // 성공: 입력바·임시 말풍선 정리
+      const prev = ui.composerAttachment;
+      if (prev && prev.previewUrl) { try { URL.revokeObjectURL(prev.previewUrl); } catch (e) { /* ignore */ } }
+      ui.composerAttachment = null;
+      ui.composerPreparing = '';
+      ui.pendingUpload = null;
+      ui.uploadingMedia = false;
+      if (dom.chatInput) { dom.chatInput.value = ''; autoGrow(dom.chatInput, 120); }
+      updateComposerBusy();
+      renderAll();
+      scrollChatToBottom();
+      const pushBody = att.kind === 'image' ? (caption || '📷 사진을 보냈어요') : ('📎 파일: ' + att.name);
+      sendFamilyPush('chat', '💬 ' + (mine ? mine.name : '가족'), pushBody, './index.html');
+      toast(att.kind === 'image' ? '📷 사진을 보냈어요!' : '📎 파일을 보냈어요!', 'success');
+    } catch (err) {
+      ui.pendingUpload = null;
+      ui.uploadingMedia = false;
+      updateComposerBusy();
+      renderAll();
+      handleAsyncError(err);
+    }
+  }
+
+  /* ---------- 사진 크게 보기(라이트박스) · 저장 ---------- */
+  function openLightbox(url, name) {
+    if (!url || !dom.mediaLightbox) return;
+    ui.lightbox = { url: url, name: name || '사진' };
+    dom.lightboxImg.src = url;
+    dom.lightboxImg.alt = name || '사진 크게 보기';
+    if (dom.lightboxName) dom.lightboxName.textContent = name || '';
+    dom.mediaLightbox.hidden = false;
+    document.body.classList.add('lightbox-open');
+    if (ui.emojiOpen) toggleEmojiPicker(false);
+    if (ui.attachOpen) toggleAttachMenu(false);
+  }
+  function closeLightbox() {
+    if (!dom.mediaLightbox) return;
+    dom.mediaLightbox.hidden = true;
+    if (dom.lightboxImg) dom.lightboxImg.removeAttribute('src');
+    ui.lightbox = null;
+    document.body.classList.remove('lightbox-open');
+  }
+  async function downloadMedia(url, name) {
+    if (!url) return;
+    const safeName = String(name || 'file').replace(/[\\/:*?"<>|]/g, '_') || 'file';
+    try {
+      const res = await fetch(url, { mode: 'cors' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl; a.download = safeName; a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (e) { /* ignore */ } }, 4000);
+      toast('⬇️ ' + safeName + ' 저장을 시작했어요.', 'success');
+    } catch (err) {
+      try { window.open(url, '_blank', 'noopener'); } catch (e) { /* ignore */ }
+      toast('새 창에서 열었어요. 길게 눌러 저장해 주세요.', 'long');
+    }
+  }
+
   function renderChat() {
     const pinned = state.messages.filter(m => m.pinned).slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
     if (pinned.length) {
@@ -2090,7 +2562,7 @@
           const a = memberOf(m.author_id);
           return '<div class="pinned-item" style="--mc:' + escAttr(a.color) + '">' +
             '<span class="avatar xs" style="background:' + hexToRgba(a.color, 0.18) + '">' + esc(a.emoji) + '</span>' +
-            '<div class="pin-body"><span class="pin-author">' + esc(a.name) + '</span><span class="pin-text">' + esc(m.text) + '</span></div>' +
+            '<div class="pin-body"><span class="pin-author">' + esc(a.name) + '</span><span class="pin-text">' + esc(chatPreviewText(m)) + '</span></div>' +
             '<button type="button" class="pin-remove" data-action="unpin" data-id="' + escAttr(m.id) + '" aria-label="공지 해제" title="공지 해제">✕</button>' +
           '</div>';
         }).join('') + '</div>';
@@ -2102,7 +2574,7 @@
     const list = state.messages.slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
     const el = dom.chatList;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
-    if (!list.length) {
+    if (!list.length && !ui.pendingUpload) {
       el.innerHTML = '<div class="chat-empty">' + emptyState('💬', '아직 메시지가 없어요', '첫 메시지를 남겨 가족 대화를 시작해 보세요!') + '</div>';
       return;
     }
@@ -2128,18 +2600,56 @@
           (mine ? '' : '<div class="msg-author" style="color:' + darken(a.color, 0.3) + '">' + esc(a.name) + '</div>') +
           '<div class="msg-line">' +
             (mine ? '<span class="msg-time">' + esc(fmtTimeHM(m.created_at)) + '</span>' : '') +
-            '<div class="bubble ' + (mine ? 'bubble-mine' : 'bubble-other') + '">' + (m.pinned ? '<span class="bubble-pin" aria-label="공지">📌</span>' : '') + esc(m.text) + '</div>' +
+            chatBubbleHTML(m, mine) +
             (mine ? '' : '<span class="msg-time">' + esc(fmtTimeHM(m.created_at)) + '</span>') +
             '<button type="button" class="msg-more" data-action="msg-menu" data-id="' + escAttr(m.id) + '" aria-label="메시지 메뉴" title="메뉴">⋯</button>' +
           '</div>' +
         '</div>' +
       '</div>';
     });
+    html += pendingUploadHTML();
     el.innerHTML = html;
     if (nearBottom || forceChatScroll) {
       forceChatScroll = false;
       el.scrollTop = el.scrollHeight;
     }
+  }
+
+  /* 말풍선 내용: ① 단독 이모지는 크게 ② 사진 썸네일(탭→라이트박스) ③ 파일 카드(⬇️ 받기) ④ 일반 텍스트 */
+  function chatBubbleHTML(m, mine) {
+    const attUrl = String(m.attachment_url || '');
+    const attType = String(m.attachment_type || '');
+    const attName = m.attachment_name || (attType === 'image' ? '사진' : '파일');
+    const hasAtt = !!attUrl && (attType === 'image' || attType === 'file');
+    const text = String(m.text == null ? '' : m.text);
+    const pin = m.pinned ? '<span class="bubble-pin" aria-label="공지">📌</span>' : '';
+    let cls = 'bubble ' + (mine ? 'bubble-mine' : 'bubble-other');
+    let inner = '';
+    if (hasAtt) {
+      cls += ' has-media' + (attType === 'file' ? ' has-file' : ' has-image');
+      if (attType === 'image') {
+        inner += '<button type="button" class="msg-img-btn" data-action="open-lightbox" data-url="' + escAttr(attUrl) + '" data-name="' + escAttr(attName) + '" aria-label="' + escAttr(attName) + ' 크게 보기">' +
+          '<img class="msg-img" src="' + escAttr(attUrl) + '" alt="' + escAttr(attName) + '" loading="lazy"></button>';
+      } else {
+        const sizeTxt = formatBytes(m.attachment_size) || '파일';
+        inner += '<div class="file-card">' +
+          '<span class="file-ico" aria-hidden="true">' + fileIconFor(attName) + '</span>' +
+          '<div class="file-info"><span class="file-name">' + esc(attName) + '</span>' +
+            '<div class="file-meta"><span class="file-size">' + esc(sizeTxt) + '</span>' +
+              '<button type="button" class="file-dl" data-action="download-attachment" data-url="' + escAttr(attUrl) + '" data-name="' + escAttr(attName) + '" aria-label="' + escAttr(attName) + ' 받기">⬇️ 받기</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }
+      if (text.trim()) inner += '<div class="msg-caption">' + pin + esc(text) + '</div>';
+      else if (pin) inner += '<div class="msg-caption">' + pin + '</div>';
+    } else if (isEmojiOnlyText(text)) {
+      cls += ' emoji-only';
+      inner += pin + esc(text);
+    } else {
+      inner += pin + esc(text);
+    }
+    return '<div class="' + cls + '">' + inner + '</div>';
   }
 
   function scrollChatToBottom() {
@@ -2155,13 +2665,19 @@
 
   async function sendMessage() {
     const text = (dom.chatInput.value || '').trim();
-    if (!text) return;
-    if (!getCurrentMember()) { openMemberPicker(); return; }
+    const att = ui.composerAttachment;
+    if (ui.uploadingMedia) return;
+    if (!text && !att) return;
+    const mine = getCurrentMember();
+    if (!mine) { openMemberPicker(); return; }
+    // 첨부가 준비돼 있으면 글자가 비어 있어도 전송! (텍스트는 사진 설명으로 함께 저장)
+    if (att) {
+      return sendAttachmentMessage(att, text, mine);
+    }
     dom.chatInput.value = '';
     autoGrow(dom.chatInput, 120);
     forceChatScroll = true;
     try {
-      const mine = getCurrentMember();
       await adapter.insert('messages', { author_id: settings.currentMemberId, text: text.slice(0, 1000), pinned: false, created_at: nowISO() });
       // 앱을 닫아 둔 가족 폰에도 알림이 가도록 (내 기기는 senderId로 걸러져요)
       sendFamilyPush('chat', '💬 ' + (mine ? mine.name : '가족'), text, './index.html');
@@ -2188,14 +2704,19 @@
     renderAll();
     if (willPin) {
       const author = state.family_members.find(x => x.id === m.author_id);
-      sendFamilyPush('chat', '📌 공지 · ' + (author ? author.name : '가족'), String(m.text || ''), './index.html');
+      sendFamilyPush('chat', '📌 공지 · ' + (author ? author.name : '가족'), chatPreviewText(m), './index.html');
     }
     toast(m.pinned ? '📌 공지에서 해제했어요.' : '📌 공지로 고정했어요!', 'success');
   }
   async function deleteMessage(id) {
+    const target = state.messages.find(x => x.id === id) || null;
     const ok = await uiConfirm({ title: '메시지 삭제', message: '이 메시지를 삭제할까요?\n삭제하면 되돌릴 수 없어요.', confirmText: '삭제', danger: true });
     if (!ok) return;
     await adapter.remove('messages', id);
+    // 첨부가 있으면 Storage 객체도 함께 정리 (실패해도 메시지 삭제는 그대로 진행)
+    if (target && target.attachment_url) {
+      try { await adapter.removeMedia(mediaPathFromUrl(target.attachment_url)); } catch (e) { /* ignore */ }
+    }
     renderAll();
     toast('메시지를 삭제했어요.');
   }
@@ -4565,6 +5086,18 @@
     /* 채팅 */
     'unpin': (el) => togglePinMessage(el.dataset.id),
     'msg-menu': (el) => openMessageMenu(el.dataset.id),
+    'emoji-toggle': () => toggleEmojiPicker(),
+    'emoji-close': () => toggleEmojiPicker(false),
+    'emoji-tab': (el) => { ui.emojiTab = el.dataset.tab || 'recent'; renderEmojiPicker(); },
+    'emoji-pick': (el) => pickEmoji(el.dataset.emoji),
+    'attach-menu-toggle': () => toggleAttachMenu(),
+    'attach-image': () => { toggleAttachMenu(false); if (dom.chatImageInput) dom.chatImageInput.click(); },
+    'attach-file': () => { toggleAttachMenu(false); if (dom.chatFileInput) dom.chatFileInput.click(); },
+    'attach-remove': () => clearComposerAttachment(),
+    'open-lightbox': (el) => openLightbox(el.dataset.url, el.dataset.name),
+    'lightbox-close': () => closeLightbox(),
+    'lightbox-save': () => { if (ui.lightbox) downloadMedia(ui.lightbox.url, ui.lightbox.name); },
+    'download-attachment': (el) => downloadMedia(el.dataset.url, el.dataset.name),
 
     /* 일정 */
     'cal-prev': () => shiftCalMonth(-1),
@@ -4694,6 +5227,8 @@
   function cacheDom() {
     const ids = ['app', 'header-date', 'btn-user', 'header-avatar', 'header-user-name', 'btn-settings',
       'desktop-tabs', 'mobile-tabs', 'app-main', 'pinned-bar', 'chat-list', 'chat-form', 'chat-input', 'chat-send',
+      'chat-attach-btn', 'chat-emoji-btn', 'chat-image-input', 'chat-file-input', 'emoji-picker', 'emoji-tabs', 'emoji-grid',
+      'attach-menu', 'composer-attach', 'media-lightbox', 'lightbox-img', 'lightbox-name',
       'cal-title', 'cal-grid', 'agenda-title', 'agenda-list', 'upcoming-list', 'polls-list',
       'chore-date-label', 'chore-today-btn', 'chore-summary', 'chore-list',
       'games-summary', 'games-board', 'yt-summary', 'yt-filter', 'yt-basis', 'yt-list',
@@ -4744,6 +5279,28 @@
         }
       });
     }
+    /* 채팅 첨부(사진 · 파일) 선택 */
+    if (dom.chatImageInput) {
+      dom.chatImageInput.addEventListener('change', () => {
+        const f = dom.chatImageInput.files && dom.chatImageInput.files[0];
+        try { dom.chatImageInput.value = ''; } catch (e) { /* ignore */ }
+        if (f) Promise.resolve(applyImageFile(f)).catch(handleAsyncError);
+      });
+    }
+    if (dom.chatFileInput) {
+      dom.chatFileInput.addEventListener('change', () => {
+        const f = dom.chatFileInput.files && dom.chatFileInput.files[0];
+        try { dom.chatFileInput.value = ''; } catch (e) { /* ignore */ }
+        if (f) applyAnyFile(f);
+      });
+    }
+    /* 바깥 클릭으로 첨부 메뉴 · 이모지 피커 닫기 */
+    document.addEventListener('click', (e) => {
+      const t = e.target;
+      if (!t || !t.closest) return;
+      if (ui.attachOpen && !t.closest('#attach-menu') && !t.closest('#chat-attach-btn')) toggleAttachMenu(false);
+      if (ui.emojiOpen && !t.closest('#emoji-picker') && !t.closest('#chat-emoji-btn')) toggleEmojiPicker(false);
+    });
 
     /* AI 입력 / 마이크 / TTS */
     if (dom.aiForm) {
@@ -4825,11 +5382,14 @@
       if (card) Promise.resolve(saveQuickYt(card.dataset.id)).catch(handleAsyncError);
     });
 
-    /* ESC: 시트 닫기 / 설정 닫기 */
+    /* ESC: 라이트박스 / 시트 닫기 / 설정 닫기 */
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (dom.mediaLightbox && !dom.mediaLightbox.hidden) { closeLightbox(); return; }
       const root = document.getElementById('overlay-root');
       if (root && root.classList.contains('open')) { closeOverlay(); return; }
+      if (ui.emojiOpen) { toggleEmojiPicker(false); return; }
+      if (ui.attachOpen) { toggleAttachMenu(false); return; }
       if (ui.settingsOpen) closeSettings();
     });
   }

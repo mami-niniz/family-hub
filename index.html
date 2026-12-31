@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <!-- Pretendard 폰트 (인터넷이 없으면 시스템 한글 폰트로 자동 대체돼요) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css?v=20261231d">
+  <link rel="stylesheet" href="styles.css?v=20261231e">
 </head>
 <body>
 
@@ -55,10 +55,33 @@
       <div class="chat-layout">
         <div id="pinned-bar" class="pinned-bar" hidden></div>
         <div id="chat-list" class="chat-list" aria-live="polite"></div>
-        <form id="chat-form" class="chat-composer" autocomplete="off">
-          <textarea id="chat-input" class="chat-input" rows="1" maxlength="1000" placeholder="가족에게 메시지 남기기…" enterkeyhint="send" aria-label="메시지 입력"></textarea>
-          <button type="submit" id="chat-send" class="send-btn" aria-label="보내기">➤</button>
-        </form>
+
+        <!-- 😊 이모지 피커 (입력창 위쪽, 카테고리 탭) -->
+        <div id="emoji-picker" class="emoji-picker" role="dialog" aria-label="이모지 고르기" hidden>
+          <div class="emoji-picker-head">
+            <div class="emoji-tabs" id="emoji-tabs" role="tablist" aria-label="이모지 분류"></div>
+            <button type="button" class="emoji-close" data-action="emoji-close" aria-label="이모지 피커 닫기" title="닫기">✕</button>
+          </div>
+          <div class="emoji-grid" id="emoji-grid" role="tabpanel" aria-label="이모지 목록"></div>
+        </div>
+
+        <div class="chat-composer-wrap">
+          <!-- ＋ 첨부 메뉴 (사진 / 파일) -->
+          <div id="attach-menu" class="attach-menu" role="menu" aria-label="첨부 메뉴" hidden>
+            <button type="button" class="attach-item" data-action="attach-image" role="menuitem"><span aria-hidden="true">🖼️</span> 사진 보내기</button>
+            <button type="button" class="attach-item" data-action="attach-file" role="menuitem"><span aria-hidden="true">📎</span> 파일 보내기</button>
+          </div>
+          <!-- 보낼 첨부 미리보기 (사진 썸네일 / 파일 칩) -->
+          <div id="composer-attach" class="composer-attach" hidden></div>
+          <form id="chat-form" class="chat-composer" autocomplete="off">
+            <button type="button" id="chat-attach-btn" class="composer-tool attach-toggle" data-action="attach-menu-toggle" aria-label="사진·파일 첨부" aria-haspopup="menu" aria-expanded="false" title="사진·파일 보내기">＋</button>
+            <button type="button" id="chat-emoji-btn" class="composer-tool emoji-toggle" data-action="emoji-toggle" aria-label="이모지 고르기" aria-expanded="false" title="이모지">😊</button>
+            <textarea id="chat-input" class="chat-input" rows="1" maxlength="1000" placeholder="가족에게 메시지 남기기…" enterkeyhint="send" aria-label="메시지 입력"></textarea>
+            <button type="submit" id="chat-send" class="send-btn" aria-label="보내기">➤</button>
+          </form>
+          <input type="file" id="chat-image-input" accept="image/*" hidden aria-hidden="true" tabindex="-1">
+          <input type="file" id="chat-file-input" hidden aria-hidden="true" tabindex="-1">
+        </div>
       </div>
     </section>
 
@@ -247,12 +270,25 @@
   </div>
 </div>
 
+<!-- 📸 사진 크게 보기 (라이트박스) -->
+<div id="media-lightbox" class="media-lightbox" role="dialog" aria-modal="true" aria-label="사진 크게 보기" hidden>
+  <div class="lightbox-backdrop" data-action="lightbox-close"></div>
+  <div class="lightbox-inner">
+    <img id="lightbox-img" class="lightbox-img" alt="">
+    <div id="lightbox-name" class="lightbox-name"></div>
+    <div class="lightbox-actions">
+      <button type="button" class="lightbox-btn" data-action="lightbox-save">⬇️ 저장</button>
+      <button type="button" class="lightbox-btn ghost" data-action="lightbox-close">✕ 닫기</button>
+    </div>
+  </div>
+</div>
+
 <!-- 시트/모달/확인창이 여기에 그려져요 -->
 <div id="overlay-root" class="overlay-root"></div>
 <div id="notify-root" class="notify-root" aria-live="polite"></div>
 <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=20261231d"></script>
+<script src="app.js?v=20261231e"></script>
 </body>
 </html>

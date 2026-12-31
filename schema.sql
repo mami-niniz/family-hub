@@ -44,10 +44,21 @@ create table if not exists public.messages (
   id uuid primary key default gen_random_uuid(),
   family_code text not null default 'our-family',
   author_id uuid references public.family_members(id) on delete set null,
-  text text not null,
+  text text not null default '',
   pinned boolean not null default false,
+  attachment_url text,                     -- 사진·파일 공개 URL (Supabase Storage chat-media 버킷)
+  attachment_type text,                    -- 'image' | 'file' | null
+  attachment_name text,                    -- 원본 파일명
+  attachment_size bigint,                  -- 바이트 크기
   created_at timestamptz not null default now()
 );
+
+-- 이미 만들어 둔 messages 테이블에도 안전하게 첨부 컬럼 추가 (기존 행은 null, 보존)
+alter table public.messages add column if not exists attachment_url text;
+alter table public.messages add column if not exists attachment_type text;
+alter table public.messages add column if not exists attachment_name text;
+alter table public.messages add column if not exists attachment_size bigint;
+alter table public.messages alter column text set default '';
 
 -- 2) 가족 일정
 create table if not exists public.events (
@@ -268,6 +279,28 @@ create policy "family_hub_anon_all" on public.push_subscriptions
   for all to anon, authenticated using (true) with check (true);
 
 grant select, insert, update, delete on public.push_subscriptions to anon, authenticated;
+
+-- =====================================================================
+-- 4-2. 채팅 사진·파일 저장소 (Supabase Storage 버킷 chat-media · 무료 1GB)
+--    · 공개(public) 버킷, 파일 1개 10MB 제한
+--    · 경로: chat-media/{family_code}/{timestamp}-{rand}.{ext}
+--    · 앱은 anon publishable 키를 쓰므로 anon 에 SELECT·INSERT·UPDATE·DELETE 정책을 열어 둡니다.
+-- =====================================================================
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('chat-media', 'chat-media', true, 10485760, null)
+on conflict (id) do update set public = true, file_size_limit = 10485760;
+
+drop policy if exists "chat_media_anon_select" on storage.objects;
+create policy "chat_media_anon_select" on storage.objects for select to anon, authenticated using (bucket_id = 'chat-media');
+
+drop policy if exists "chat_media_anon_update" on storage.objects;
+create policy "chat_media_anon_update" on storage.objects for update to anon, authenticated using (bucket_id = 'chat-media') with check (bucket_id = 'chat-media');
+
+drop policy if exists "chat_media_anon_insert" on storage.objects;
+create policy "chat_media_anon_insert" on storage.objects for insert to anon, authenticated with check (bucket_id = 'chat-media');
+
+drop policy if exists "chat_media_anon_delete" on storage.objects;
+create policy "chat_media_anon_delete" on storage.objects for delete to anon, authenticated using (bucket_id = 'chat-media');
 
 -- =====================================================================
 -- 5. (선택) 예시 데이터 INSERT — 5인 가족 이름을 미리 넣고 싶을 때만 주석을 풀어 실행하세요.
