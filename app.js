@@ -644,6 +644,9 @@
 
   function createSupabaseAdapter() {
     let sb = null;
+    let channel = null;
+    let channelStatus = '';
+    let onExternal = null;
 
     function toErr(error) {
       const msg = error && (error.message || error.details || error.hint) ? (error.message || error.details || error.hint) : '알 수 없는 오류';
@@ -682,9 +685,41 @@
       return changed;
     }
 
+    function applyRealtimePayload(t, payload) {
+      try {
+        if (payload.eventType === 'DELETE') {
+          const id = payload.old && payload.old.id;
+          state[t] = state[t].filter(x => x.id !== id);
+        } else if (payload.new) {
+          const prevRow = state[t].find(x => x.id === payload.new.id) || null;
+          const isOwn = consumeOwnEcho(t, payload.new.id);
+          upsertLocal(t, payload.new);
+          if (!isOwn) handleRealtimeNotify(t, payload.eventType, payload.new, prevRow);
+        }
+        if (onExternal) onExternal();
+      } catch (err) { console.error('realtime apply error', err); }
+    }
+
+    function subscribeChannel() {
+      try { if (channel) { sb.removeChannel(channel).catch(() => {}); } } catch (e) { /* ignore */ }
+      channel = sb.channel('family-hub-' + FAMILY_CODE + '-' + Date.now());
+      TABLES.forEach(t => {
+        channel.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: 'family_code=eq.' + FAMILY_CODE }, (payload) => applyRealtimePayload(t, payload));
+      });
+      channelStatus = 'connecting';
+      channel.subscribe((status) => {
+        channelStatus = status;
+        if (status === 'SUBSCRIBED') connectionStatus = 'online';
+        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') connectionStatus = 'error';   // 안드로이드 Chrome은 백그라운드에서 WebSocket을 끊어요 → 화면에 돌아오면 resync()가 다시 붙여요
+        else connectionStatus = 'connecting';
+        scheduleRender();
+      });
+    }
+
     return {
       mode: 'cloud',
       async init(onExternalChange) {
+        onExternal = onExternalChange;
         await loadScript();
         sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
         await refreshAll();
@@ -700,29 +735,7 @@
         }
 
         // 실시간 구독 (Realtime)
-        const channel = sb.channel('family-hub-' + FAMILY_CODE);
-        TABLES.forEach(t => {
-          channel.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: 'family_code=eq.' + FAMILY_CODE }, (payload) => {
-            try {
-              if (payload.eventType === 'DELETE') {
-                const id = payload.old && payload.old.id;
-                state[t] = state[t].filter(x => x.id !== id);
-              } else if (payload.new) {
-                const prevRow = state[t].find(x => x.id === payload.new.id) || null;
-                const isOwn = consumeOwnEcho(t, payload.new.id);
-                upsertLocal(t, payload.new);
-                if (!isOwn) handleRealtimeNotify(t, payload.eventType, payload.new, prevRow);
-              }
-              onExternalChange();
-            } catch (err) { console.error('realtime apply error', err); }
-          });
-        });
-        channel.subscribe((status) => {
-          if (status === 'SUBSCRIBED') connectionStatus = 'online';
-          else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') connectionStatus = 'error';
-          else connectionStatus = 'connecting';
-          scheduleRender();
-        });
+        subscribeChannel();
 
         // 안전망: 화면이 보일 때 30초마다 조용히 다시 확인 (혹시 실시간이 끊겨도 맞춰지도록)
         setInterval(() => {
@@ -732,18 +745,42 @@
       },
       async insert(table, row) {
         const payload = Object.assign({ id: uid(), family_code: FAMILY_CODE, created_at: nowISO() }, row);
-        const res = await sb.from(table).insert(payload).select().single();
-        if (res.error) throw toErr(res.error);
+        // ★ 응답·Realtime 브로드캐스트보다 먼저 ‘내 글’ 표시를 해 둬야
+        //   WebSocket이 HTTP 응답보다 먼저 도착해도 내 글에 알림이 울리지 않아요.
+        markOwnEcho(table, payload.id);
+        let res;
+        try {
+          res = await sb.from(table).insert(payload).select().single();
+        } catch (err) {
+          ownEcho.delete(table + ':' + payload.id);
+          throw err;
+        }
+        if (res.error) { ownEcho.delete(table + ':' + payload.id); throw toErr(res.error); }
         upsertLocal(table, res.data);
-        markOwnEcho(table, res.data.id);   // 내가 넣은 항목은 실시간 메아리에서 알림 X
         return res.data;
       },
       async update(table, id, patch) {
-        const res = await sb.from(table).update(patch).eq('id', id).eq('family_code', FAMILY_CODE).select().single();
-        if (res.error) throw toErr(res.error);
+        markOwnEcho(table, id);            // ★ update도 실시간 메아리(공지 고정 등)가 응답보다 먼저 올 수 있어 먼저 표시
+        let res;
+        try {
+          res = await sb.from(table).update(patch).eq('id', id).eq('family_code', FAMILY_CODE).select().single();
+        } catch (err) {
+          ownEcho.delete(table + ':' + id);
+          throw err;
+        }
+        if (res.error) { ownEcho.delete(table + ':' + id); throw toErr(res.error); }
         upsertLocal(table, res.data);
-        markOwnEcho(table, res.data.id);   // 내가 바꾼 항목은 실시간 메아리에서 알림 X
         return res.data;
+      },
+      async resync() {
+        // 화면이 다시 보일 때: 안드로이드 Chrome이 백그라운드에서 끊은 실시간 연결을 다시 붙이고 최신 데이터를 맞춰요
+        try {
+          const changed = await refreshAll();
+          if (changed && onExternal) onExternal();
+        } catch (e) { /* ignore */ }
+        if (!channel || channelStatus === 'CLOSED' || channelStatus === 'CHANNEL_ERROR' || channelStatus === 'TIMED_OUT') {
+          try { subscribeChannel(); } catch (e) { /* ignore */ }
+        }
       },
       async remove(table, id) {
         const res = await sb.from(table).delete().eq('id', id).eq('family_code', FAMILY_CODE);
@@ -835,6 +872,7 @@
     updateChatPlaceholder();
     renderAll();
     const m = memberOf(id);
+    try { NOTIFY.syncPushMember(id); } catch (e) { /* ignore */ }
     toast('지금 나는 ' + m.emoji + ' ' + m.name + '!', 'success');
   }
   function defaultChildId() {
@@ -1264,10 +1302,10 @@
   }
 
   /* ===================================================================
-     7-B. 알림 엔진 (NOTIFY) — ‘따다~’ 알림음 · 앱 내 배너 · 웹 푸시 기반
+     7-B. 알림 엔진 (NOTIFY) — 알림음 · 앱 내 배너 · 웹 푸시 기반
      -------------------------------------------------------------------
      · 소리 ①: 가족 목소리 MP3  ./sounds/lucky-annyeong.mp3 / lucky-annyeonghaseyo.mp3
-     · 소리 ②: 합성 ‘따다~’ 차임 (Web Audio) — ‘기본 차임’ 선택 시 또는 파일이 없거나
+     · 소리 ②: 합성 기본 차임 (Web Audio) — ‘기본 차임’ 선택 시 또는 파일이 없거나
                재생이 막혔을 때 대체
      · ⚙️ 설정: 알림음 켜기/끄기 · 알림음 선택 · 알림 대상(채팅·공지/할 일/투표) · 테스트
      · 앱 내 배너(#notify-root) + 서비스 워커(sw.js) 등록 + 웹 푸시 권한/구독 기반
@@ -1356,7 +1394,7 @@
       });
     }
 
-    /* ---------- 소리 ②: 합성 ‘따다~’ 차임 (Web Audio) ---------- */
+    /* ---------- 소리 ②: 합성 기본 차임 (Web Audio) ---------- */
     function ensureCtx() {
       if (audioCtx) return audioCtx;
       try {
@@ -1428,8 +1466,8 @@
     }
 
     function unlock() {
-      if (unlocked) return;
-      unlocked = true;
+      /* 이미 한 번 잠금 해제했더라도, 안드로이드 Chrome이 백그라운드에서 돌아올 때
+         오디오 컨텍스트가 suspended로 바뀌어 있을 수 있어 매번 resume()을 시도해요. */
       try {
         const ctx = ensureCtx();
         if (ctx && ctx.state === 'suspended') {
@@ -1437,6 +1475,8 @@
           if (r && typeof r.catch === 'function') r.catch(() => {});
         }
       } catch (e) { /* ignore */ }
+      if (unlocked) return;
+      unlocked = true;
       warmEl(soundChoiceKey());
     }
 
@@ -1519,8 +1559,8 @@
       banner({
         emoji: '🔔',
         title: '알림음 테스트 · ' + label,
-        body: !ready ? '음성 파일이 없어 기본 차임(따다~)으로 대신 울려요'
-          : (key === 'chime' ? '기본 차임(따다~)으로 울려요' : '“' + label + '” 목소리 알림음으로 울려요 🎤'),
+        body: !ready ? '음성 파일이 없어 기본 차임으로 대신 울려요'
+          : (key === 'chime' ? '기본 차임으로 울려요' : '“' + label + '” 목소리 알림음으로 울려요 🎤'),
         duration: 3600
       });
       return key;
@@ -1582,7 +1622,7 @@
     async function showLocalTestNotification(reg) {
       const title = '🏡 우리 가족 허브';
       const options = {
-        body: '따다~ 알림이 잘 도착해요! 🔔',
+        body: '알림이 잘 도착해요! 🔔',
         icon: './icons/icon-192.png',
         badge: './icons/badge-72.png',
         tag: 'family-hub-test',
@@ -1598,6 +1638,82 @@
         }
       } catch (e) { /* 아래 new Notification로 한 번 더 시도 */ }
       try { new Notification(title, options); return true; } catch (e) { return false; }
+    }
+
+    /* ---------- 웹 푸시 구독을 Supabase(push_subscriptions)에 등록 ---------- */
+    function pushRowId(endpoint) {
+      /* endpoint마다 같은 값이 나오는 짧은 id (주소는 로그·화면에 남기지 않아요) */
+      const s = String(endpoint || '');
+      let h = 5381;
+      for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+      return 'ps_' + h.toString(36) + '_' + s.length.toString(36);
+    }
+
+    async function savePushSubscription(sub, memberId) {
+      /* Supabase REST로 구독을 upsert (endpoint 기준). 실패해도 앱 동작은 막지 않아요. */
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY || mode !== 'cloud' || !sub) return false;
+      try {
+        const json = typeof sub.toJSON === 'function' ? sub.toJSON() : { endpoint: sub.endpoint, keys: sub.keys || {} };
+        const keys = json.keys || {};
+        if (!json.endpoint || !keys.p256dh || !keys.auth) return false;
+        const row = {
+          id: pushRowId(json.endpoint),
+          family_code: FAMILY_CODE,
+          member_id: memberId || null,
+          endpoint: json.endpoint,
+          p256dh: keys.p256dh,
+          auth: keys.auth,
+          user_agent: String(navigator.userAgent || '').slice(0, 300),
+          updated_at: new Date().toISOString()
+        };
+        const res = await fetch(SUPABASE_URL + '/rest/v1/push_subscriptions?on_conflict=endpoint', {
+          method: 'POST',
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+            'Content-Type': 'application/json',
+            'Prefer': 'resolution=merge-duplicates,return=minimal'
+          },
+          body: JSON.stringify(row)
+        });
+        if (!res.ok) { console.warn('push_subscriptions 저장 실패:', res.status); return false; }
+        return true;
+      } catch (e) { console.warn('push_subscriptions 저장 오류:', e); return false; }
+    }
+
+    function pushPermOK() {
+      return typeof Notification !== 'undefined' && (Notification.permission === 'granted' || permGranted);
+    }
+
+    async function ensurePushSubscribed() {
+      /* 권한이 이미 허용돼 있고 VAPID 공개 키가 있으면 구독을 확인/생성해 서버에 등록해요 */
+      if (!NOTIFY_VAPID_KEY || !pushOriginOK() || !('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') return null;
+      if (!pushPermOK()) return null;
+      const reg = pushReg || await registerSW();
+      if (!reg || !reg.pushManager) return null;
+      try {
+        const existing = await reg.pushManager.getSubscription();
+        pushSub = existing || await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(NOTIFY_VAPID_KEY)
+        });
+        await savePushSubscription(pushSub, settings.currentMemberId || '');
+        return pushSub;
+      } catch (e) { console.warn('웹 푸시 구독을 준비하지 못했어요:', e); return null; }
+    }
+
+    async function syncPushMember(memberId) {
+      /* ‘지금 나는 누구?’가 바뀌면 이 기기의 구독 member_id를 새 사람으로 바꿔요 */
+      if (!NOTIFY_VAPID_KEY || !pushOriginOK() || !('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') return false;
+      if (!pushPermOK()) return false;
+      try {
+        const reg = pushReg || await registerSW();
+        if (!reg || !reg.pushManager) return false;
+        const sub = pushSub || await reg.pushManager.getSubscription();
+        if (!sub) return false;
+        pushSub = sub;
+        return await savePushSubscription(sub, memberId || '');
+      } catch (e) { return false; }
     }
 
     async function enablePush() {
@@ -1629,7 +1745,8 @@
             userVisibleOnly: true,
             applicationServerKey: urlBase64ToUint8Array(NOTIFY_VAPID_KEY)
           });
-          subMsg = ' 푸시 구독도 준비됐어요.';
+          const saved = await savePushSubscription(pushSub, settings.currentMemberId || '');
+          subMsg = saved ? ' 이제 앱을 닫아도 잠금화면으로 알림이 와요.' : ' 푸시 구독은 됐고, 서버 등록은 다음에 다시 시도할게요.';
         } catch (e) { console.warn('웹 푸시 구독을 준비하지 못했어요:', e); }
       }
       const shown = await showLocalTestNotification(reg);
@@ -1640,7 +1757,11 @@
 
     function init() {
       probeSounds();
-      registerSW().then(() => refreshSettingsIfOpen()).catch(() => {});
+      registerSW().then(() => {
+        refreshSettingsIfOpen();
+        // 이미 알림을 허용해 둔 기기라면 구독을 확인하고 서버(push_subscriptions)에 다시 등록해 둬요
+        if (NOTIFY_VAPID_KEY && pushOriginOK() && pushPermOK()) ensurePushSubscribed();
+      }).catch(() => {});
     }
 
     function stateInfo() {
@@ -1663,9 +1784,34 @@
     return {
       init: init, unlock: unlock, warm: warmEl, play: play, notify: notify, banner: banner, test: test,
       enablePush: enablePush, pushStatus: pushStatus, registerSW: registerSW, probeSounds: probeSounds,
+      syncPushMember: syncPushMember, ensurePushSubscribed: ensurePushSubscribed,
       state: stateInfo, refreshSettingsIfOpen: refreshSettingsIfOpen
     };
   })();
+
+  /* ---------- 가족 모두에게 웹 푸시 보내기 (앱이 닫혀 있어도 잠금화면 알림) ----------
+     POST /api/push 가 이 가족의 구독 중 ‘보낸 사람(member_id)이 아닌 기기’에만 전송해요.
+     실패해도 채팅·할 일 저장은 절대 막지 않는 fire-and-forget. */
+  function sendFamilyPush(kind, title, body, url) {
+    try {
+      if (mode !== 'cloud') return;                       // 로컬 체험 모드에는 /api/push 서버가 없어요
+      if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+      const payload = {
+        familyCode: FAMILY_CODE,
+        kind: kind,
+        senderId: settings.currentMemberId || '',
+        title: String(title || '우리 가족 허브'),
+        body: String(body || '').replace(/\s+/g, ' ').slice(0, 200),
+        url: url || './index.html'
+      };
+      fetch('./api/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify(payload)
+      }).then((r) => { if (!r.ok) console.warn('웹 푸시 요청 실패:', r.status); }).catch(() => {});
+    } catch (e) { /* 푸시 실패는 앱 동작에 영향을 주지 않아요 */ }
+  }
 
   /* ---------- 누가 알림을 보내왔을 때 (다른 가족의 새 글·할 일·투표) ---------- */
   function notifyIncomingMessage(msg) {
@@ -1944,7 +2090,10 @@
     autoGrow(dom.chatInput, 120);
     forceChatScroll = true;
     try {
+      const mine = getCurrentMember();
       await adapter.insert('messages', { author_id: settings.currentMemberId, text: text.slice(0, 1000), pinned: false, created_at: nowISO() });
+      // 앱을 닫아 둔 가족 폰에도 알림이 가도록 (내 기기는 senderId로 걸러져요)
+      sendFamilyPush('chat', '💬 ' + (mine ? mine.name : '가족'), text, './index.html');
       renderAll();
     } catch (err) {
       dom.chatInput.value = text;
@@ -1963,8 +2112,13 @@
   async function togglePinMessage(id) {
     const m = state.messages.find(x => x.id === id);
     if (!m) return;
-    await adapter.update('messages', id, { pinned: !m.pinned });
+    const willPin = !m.pinned;
+    await adapter.update('messages', id, { pinned: willPin });
     renderAll();
+    if (willPin) {
+      const author = state.family_members.find(x => x.id === m.author_id);
+      sendFamilyPush('chat', '📌 공지 · ' + (author ? author.name : '가족'), String(m.text || ''), './index.html');
+    }
     toast(m.pinned ? '📌 공지에서 해제했어요.' : '📌 공지로 고정했어요!', 'success');
   }
   async function deleteMessage(id) {
@@ -2284,6 +2438,7 @@
           link: linkRaw ? normalizeUrlInput(linkRaw) : '',
           created_at: nowISO()
         });
+        sendFamilyPush('poll', '🍽️ 새 식당 투표가 열렸어요', title + ' · 첫 후보: ' + optName, './index.html');
         renderAll();
         toast('투표를 만들었어요! 가족에게 알려 주세요 🗳️', 'success');
       }
@@ -2545,7 +2700,11 @@
         if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) { toast('날짜를 골라 주세요.'); return false; }
         const row = { title: title.slice(0, 60), due_date: due, assignee_id: String(fd.get('assignee_id') || '') || null };
         if (isEdit) await adapter.update('chores', c.id, row);
-        else await adapter.insert('chores', Object.assign({ done: false, created_at: nowISO() }, row));
+        else {
+          await adapter.insert('chores', Object.assign({ done: false, created_at: nowISO() }, row));
+          const who = row.assignee_id ? state.family_members.find(x => x.id === row.assignee_id) : null;
+          sendFamilyPush('chore', '✅ 새 할 일이 추가됐어요', row.title + ' · ' + due + (who ? ' · ' + who.name : ''), './index.html');
+        }
         ui.choreDate = due;
         renderAll();
         toast(isEdit ? '할 일을 수정했어요.' : '할 일을 추가했어요! ✅', 'success');
@@ -3793,7 +3952,7 @@
     /* 🔔 알림 설정 화면 값 */
     const ns = NOTIFY.state();
     const soundNowText = ns.soundChoice === 'chime'
-      ? '지금은 기본 차임 ‘따다~’ 합성음으로 울려요.'
+      ? '지금은 기본 차임 합성음으로 울려요.'
       : (ns.soundAvail[ns.soundChoice] === 'missing'
         ? '음성 파일을 찾지 못해 기본 차임으로 대신 울려요.'
         : '지금은 “' + esc(ns.soundLabel) + '” 목소리 알림음으로 울려요 🎤');
@@ -3804,7 +3963,7 @@
       return '<button type="button" class="sound-option' + (on ? ' active' : '') + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" data-action="pick-sound" data-sound="' + escAttr(key) + '">' +
         '<span class="sound-radio" aria-hidden="true">' + (on ? '✓' : '') + '</span>' +
         '<span class="sound-meta"><strong>' + esc(s.label) + '</strong>' +
-          '<span class="sound-sub">' + (key === 'chime' ? 'Web Audio 합성 차임 (따다~)' : (missing ? '파일 없음 · 기본 차임으로 대체' : 'sounds/' + esc(s.file))) + '</span>' +
+          '<span class="sound-sub">' + (key === 'chime' ? 'Web Audio 합성 차임' : (missing ? '파일 없음 · 기본 차임으로 대체' : 'sounds/' + esc(s.file))) + '</span>' +
         '</span>' +
         (on ? '<span class="sound-playing" aria-hidden="true">🔊</span>' : '') +
       '</button>';
@@ -3846,7 +4005,7 @@
 
       '<section class="card settings-card" id="notify-settings-card">' +
         '<h3>🔔 알림 설정</h3>' +
-        '<p class="hint">가족이 새 채팅·공지를 남기거나, 나에게 할 일을 맡기거나, 새 식당 투표를 열면 ‘따다~’ 소리와 배너로 알려 줘요.</p>' +
+        '<p class="hint">가족이 새 채팅·공지를 남기거나, 나에게 할 일을 맡기거나, 새 식당 투표를 열면 알림음과 배너로 알려 줘요.</p>' +
         '<div class="switch-row">' +
           '<div><strong>🔔 알림음 켜기</strong><p class="hint">' + soundNowText + '</p></div>' +
           '<button type="button" class="switch' + (ns.sound ? ' on' : '') + '" role="switch" aria-checked="' + (ns.sound ? 'true' : 'false') + '" data-action="toggle-notify-sound" aria-label="알림음 켜기 끄기"><span class="knob"></span></button>' +
@@ -3864,7 +4023,7 @@
           '</div>' +
         '</div>' +
         '<div class="row-actions wrap">' +
-          '<button type="button" class="btn btn-primary btn-sm" data-action="notify-test-sound">🔊 알림음 테스트 (따다~)</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="notify-test-sound">🔊 알림음 테스트</button>' +
         '</div>' +
         '<p class="hint small">소리는 이 기기에서만 울려요. 처음 한 번 화면을 톡 누르면 브라우저가 소리를 허용해요.</p>' +
       '</section>' +
@@ -3878,10 +4037,10 @@
           '<span class="push-detail">' + esc(push.detail) + '</span>' +
         '</div>' +
         '<div class="row-actions wrap">' +
-          '<button type="button" class="btn btn-primary btn-sm" data-action="enable-push">📲 휴대폰 알림(웹 푸시) 켜기</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="enable-push">📲 푸시 알림 켜기 (잠금화면 알림)</button>' +
         '</div>' +
         '<p class="hint small">' + (ns.vapidKey
-            ? '✅ VAPID 키가 설정돼 있어요. 푸시 서버를 연결하면 화면이 꺼져 있어도 알림이 와요.'
+            ? '✅ 무료 웹 푸시가 준비됐어요. 버튼을 한 번 누르고 ‘허용’하면 앱을 닫아 둬도 가족이 보낸 채팅·공지·할 일·투표가 잠금화면 알림으로 와요.'
             : '※ 지금은 앱을 열고 있을 때 알림이 울려요. <code>config.js</code>의 <code>VAPID_PUBLIC_KEY</code>와 푸시 서버를 연결하면 화면이 꺼져 있어도 알림이 와요.') + '</p>' +
       '</section>' +
 
@@ -4182,6 +4341,7 @@
     updateChatPlaceholder();
     renderAll();
     const m = memberOf(id);
+    try { NOTIFY.syncPushMember(id); } catch (e) { /* ignore */ }
     toast(m.emoji + ' ' + m.name + ', 반가워요! 우리 가족 허브에 오신 걸 환영해요!', 'success');
   }
 
@@ -4367,6 +4527,16 @@
     /* 알림음 자동재생 잠금 해제 — 첫 탭·클릭·키 입력 때 조용히 준비해 둬요 */
     ['pointerdown', 'touchstart', 'keydown'].forEach((evt) => {
       document.addEventListener(evt, () => NOTIFY.unlock(), { capture: true, passive: true });
+    });
+
+    /* 안드로이드 Chrome은 백그라운드에서 탭의 WebSocket을 끊고 오디오를 잠재워요.
+       화면에 다시 돌아오면: ① 오디오 컨텍스트를 resume ② 끊긴 실시간 채널을 다시 연결+최신 데이터 동기화 */
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      try { NOTIFY.unlock(); } catch (e) { /* ignore */ }
+      try {
+        if (adapter && typeof adapter.resync === 'function') Promise.resolve(adapter.resync()).catch(() => {});
+      } catch (e) { /* ignore */ }
     });
 
     /* 채팅 입력 */

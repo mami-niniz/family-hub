@@ -40,10 +40,10 @@ window.FAMILY_HUB_CONFIG = {
   YOUTUBE_API_KEY: "",
 
   /* [5] (선택) 웹 푸시 VAPID 공개 키 — 화면이 꺼져 있어도 폰 알림 받기용
-     지금은 비워 두어도 돼요. 비워 두면 앱을 열고 있을 때만 ‘따다~’ 알림음이 울려요.
+     지금은 비워 두어도 돼요. 비워 두면 앱을 열고 있을 때만 알림음이 울려요.
      ※ VAPID 공개 키는 공개되어도 되는 값이에요. (비밀 키·서버 키는 절대 여기에 넣지 마세요!)
      나중에 Cloudflare Pages + 푸시 서버를 연결할 때 여기에 붙여넣으면
      ⚙️ 설정의 ‘📲 휴대폰 알림(웹 푸시) 켜기’가 백그라운드 푸시 구독까지 준비해요. */
-  VAPID_PUBLIC_KEY: ""
+  VAPID_PUBLIC_KEY: "BCZFbtlelcLPtE9V1MU24wvpucj5qNJCV0oeHOmRheb1FnovwAXYYem3VGD0c51ffpWj2_lxOaSVvlno7y2Wf40"
 
 };

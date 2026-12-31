@@ -243,6 +243,33 @@ end $$;
 -- alter table public.poll_votes replica identity full;
 
 -- =====================================================================
+-- 4-1. 웹 푸시 구독 (앱을 닫아도 잠금화면 알림 — 무료 VAPID Web Push)
+--    · 앱에서 ‘📲 푸시 알림 켜기’를 누른 기기가 자기 구독을 여기에 upsert 해요.
+--    · 서버 함수(functions/api/push.js · POST /api/push)가 이 표를 읽어
+--      ‘보낸 사람(member_id)이 아닌 기기’의 endpoint로만 푸시를 보내요.
+-- =====================================================================
+create table if not exists public.push_subscriptions (
+  id text primary key,
+  family_code text not null,
+  member_id text,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists push_subscriptions_family_idx on public.push_subscriptions (family_code);
+
+alter table public.push_subscriptions enable row level security;
+
+drop policy if exists "family_hub_anon_all" on public.push_subscriptions;
+create policy "family_hub_anon_all" on public.push_subscriptions
+  for all to anon, authenticated using (true) with check (true);
+
+grant select, insert, update, delete on public.push_subscriptions to anon, authenticated;
+
+-- =====================================================================
 -- 5. (선택) 예시 데이터 INSERT — 5인 가족 이름을 미리 넣고 싶을 때만 주석을 풀어 실행하세요.
 --    ※ 앱은 "family_members 가 비어 있으면" 처음 열릴 때 기본 5인 가족(엄마·아빠·첫째·둘째·셋째)을
 --      자동으로 넣어 줘요. 그래서 보통은 이 부분을 실행하지 않아도 됩니다!
