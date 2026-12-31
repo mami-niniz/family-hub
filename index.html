@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <!-- Pretendard 폰트 (인터넷이 없으면 시스템 한글 폰트로 자동 대체돼요) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=20261231b">
 </head>
 <body>
 
@@ -80,6 +80,7 @@
           <div class="cal-grid" id="cal-grid"></div>
           <div class="cal-legend">
             <span><i class="legend-dot"></i> 일정이 있는 날</span>
+            <span class="cal-legend-holiday"><i class="legend-hol-dot"></i> 공휴일</span>
             <span class="cal-legend-tip">날짜를 누르면 그날 일정을 볼 수 있어요</span>
           </div>
         </div>
@@ -183,21 +184,17 @@
     <!-- 8. 우리 집 AI -->
     <section class="view" id="view-ai" data-view="ai" aria-label="우리 집 AI">
       <div class="ai-layout">
-        <div class="ai-head">
-          <div>
-            <h2 class="view-title">🤖 우리 집 AI</h2>
-            <p class="view-sub">우리 집 일정·할 일·투표·게임·유튜브·학습 데이터를 알고 답해 주는 가족 도우미</p>
-          </div>
+        <div class="ai-bar">
+          <h2 class="ai-title">🤖 우리 집 AI</h2>
           <span class="ai-badge" id="ai-badge">🤖 가족 데이터 연결됨</span>
-        </div>
-        <div class="ai-toolbar">
-          <button type="button" class="tts-toggle" id="ai-tts-toggle" aria-pressed="true">🔊 읽어주기 ON</button>
-          <button type="button" class="stop-tts" id="ai-stop-tts" hidden>⏹ 읽기 중지</button>
-          <button type="button" class="btn btn-ghost btn-sm ai-clear" data-action="ai-clear">🧹 대화 지우기</button>
+          <div class="ai-bar-actions">
+            <button type="button" class="ai-ico tts-toggle" id="ai-tts-toggle" aria-pressed="true" aria-label="읽어주기 켜기" title="읽어주기 켜기">🔊</button>
+            <button type="button" class="ai-ico stop-tts" id="ai-stop-tts" hidden aria-label="읽기 중지" title="읽기 중지">⏹</button>
+            <button type="button" class="ai-ico ai-clear" data-action="ai-clear" aria-label="대화 지우기" title="대화 지우기">🧹</button>
+          </div>
         </div>
         <p class="ai-hint" id="ai-hint" hidden></p>
         <div class="ai-messages" id="ai-messages" aria-live="polite"></div>
-        <div class="ai-chips" id="ai-chips"></div>
         <form id="ai-form" class="ai-composer" autocomplete="off">
           <button type="button" id="ai-mic" class="mic-btn" aria-label="마이크로 말해서 보내기" title="눌러서 말하면 말이 끝날 때 자동으로 전송돼요">🎤</button>
           <textarea id="ai-input" class="chat-input" rows="1" maxlength="600" placeholder="질문을 적거나 🎤로 말해 보세요" enterkeyhint="send" aria-label="질문 입력"></textarea>
@@ -253,6 +250,6 @@
 <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
 <script src="config.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=20261231b"></script>
 </body>
 </html>

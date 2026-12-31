@@ -24,13 +24,13 @@
 
   const TABS = [
     { id: 'chat', label: '채팅', emoji: '💬' },
+    { id: 'ai', label: 'AI', emoji: '🤖' },
     { id: 'dates', label: '일정', emoji: '📅' },
-    { id: 'polls', label: '투표', emoji: '🍽️' },
     { id: 'chores', label: '할 일', emoji: '✅' },
-    { id: 'games', label: '게임', emoji: '🎮' },
-    { id: 'youtube', label: '유튜브', emoji: '📺' },
     { id: 'study', label: '학습', emoji: '📚' },
-    { id: 'ai', label: 'AI', emoji: '🤖' }
+    { id: 'youtube', label: '유튜브', emoji: '📺' },
+    { id: 'games', label: '게임', emoji: '🎮' },
+    { id: 'polls', label: '투표', emoji: '🍽️' }
   ];
 
   const STATUSES = [
@@ -53,6 +53,102 @@
   const COLOR_PRESETS = ['#E8618C', '#F26B4D', '#F59E0B', '#EAB308', '#10B981', '#14B8A6', '#3B82F6', '#6366F1', '#8B5CF6', '#A855F7', '#64748B'];
   const EMOJI_PRESETS = ['🌷', '🧢', '🦊', '🐰', '🐥', '👩', '👨', '👧', '👦', '🧒', '👶', '👵', '👴', '🐻', '🐼', '🐨', '🐯', '🦁', '🐶', '🐱', '🌟', '🍀', '🎈', '🚀', '⚽', '🎨', '🎮', '📚', '🎵', '🍕', '🍓', '🐣', '🐵', '🐒', '🐧', '🐸', '🐹'];
 
+  /* 대한민국 법정 공휴일 · 대체공휴일 (2026 ~ 2028)
+     출처: 우주항공청 「2027년 월력요항」 · 한국천문연구원 달력자료(2026·2027·2028)
+     · 2026-04-30 「관공서의 공휴일에 관한 규정」 개정으로 노동절(5/1)·제헌절(7/17)도 공휴일(+대체공휴일)
+     · 설날·추석 연휴는 일요일과 겹칠 때만, 국경일·부처님오신날·노동절·어린이날·성탄절은 토/일요일과 겹칠 때 대체공휴일
+     · 2028년은 아직 월력요항 발표 전이라 한국천문연구원 달력자료 기준(확정 시 바뀔 수 있음)
+     ※ 칸 안에는 짧은 이름(KR_HOLIDAYS), 날짜 상세 배지에는 자세한 이름(KR_HOLIDAY_NOTE)을 써요. */
+  const KR_HOLIDAYS = {
+    // 2026년 (병오년)
+    '2026-01-01': '신정',
+    '2026-02-16': '설 연휴',
+    '2026-02-17': '설날',
+    '2026-02-18': '설 연휴',
+    '2026-03-01': '삼일절',
+    '2026-03-02': '대체공휴일',
+    '2026-05-01': '노동절',
+    '2026-05-05': '어린이날',
+    '2026-05-24': '부처님 오신 날',
+    '2026-05-25': '대체공휴일',
+    '2026-06-03': '지방선거',
+    '2026-06-06': '현충일',
+    '2026-07-17': '제헌절',
+    '2026-08-15': '광복절',
+    '2026-08-17': '대체공휴일',
+    '2026-09-24': '추석 연휴',
+    '2026-09-25': '추석',
+    '2026-09-26': '추석 연휴',
+    '2026-10-03': '개천절',
+    '2026-10-05': '대체공휴일',
+    '2026-10-09': '한글날',
+    '2026-12-25': '성탄절',
+    // 2027년 (정미년) — 2027년 월력요항 기준 (대체공휴일 7일)
+    '2027-01-01': '신정',
+    '2027-02-06': '설 연휴',
+    '2027-02-07': '설날',
+    '2027-02-08': '설 연휴',
+    '2027-02-09': '대체공휴일',
+    '2027-03-01': '삼일절',
+    '2027-05-01': '노동절',
+    '2027-05-03': '대체공휴일',
+    '2027-05-05': '어린이날',
+    '2027-05-13': '부처님 오신 날',
+    '2027-06-06': '현충일',
+    '2027-07-17': '제헌절',
+    '2027-07-19': '대체공휴일',
+    '2027-08-15': '광복절',
+    '2027-08-16': '대체공휴일',
+    '2027-09-14': '추석 연휴',
+    '2027-09-15': '추석',
+    '2027-09-16': '추석 연휴',
+    '2027-10-03': '개천절',
+    '2027-10-04': '대체공휴일',
+    '2027-10-09': '한글날',
+    '2027-10-11': '대체공휴일',
+    '2027-12-25': '성탄절',
+    '2027-12-27': '대체공휴일',
+    // 2028년 (무신년) — 한국천문연구원 달력자료 기준
+    '2028-01-01': '신정',
+    '2028-01-26': '설 연휴',
+    '2028-01-27': '설날',
+    '2028-01-28': '설 연휴',
+    '2028-03-01': '삼일절',
+    '2028-04-12': '국회의원 선거',
+    '2028-05-01': '노동절',
+    '2028-05-02': '부처님 오신 날',
+    '2028-05-05': '어린이날',
+    '2028-06-06': '현충일',
+    '2028-07-17': '제헌절',
+    '2028-08-15': '광복절',
+    '2028-10-02': '추석 연휴',
+    '2028-10-03': '추석·개천절',
+    '2028-10-04': '추석 연휴',
+    '2028-10-05': '대체공휴일',
+    '2028-10-09': '한글날',
+    '2028-12-25': '성탄절'
+  };
+  /* 날짜 상세 영역 배지에 보여 줄 자세한 이름 (칸 이름이 짧을 때만 지정) */
+  const KR_HOLIDAY_NOTE = {
+    '2026-03-02': '대체공휴일(삼일절)',
+    '2026-05-25': '대체공휴일(부처님오신날)',
+    '2026-06-03': '전국동시지방선거',
+    '2026-08-17': '대체공휴일(광복절)',
+    '2026-10-05': '대체공휴일(개천절)',
+    '2027-02-09': '대체공휴일(설날)',
+    '2027-05-03': '대체공휴일(노동절)',
+    '2027-07-19': '대체공휴일(제헌절)',
+    '2027-08-16': '대체공휴일(광복절)',
+    '2027-10-04': '대체공휴일(개천절)',
+    '2027-10-11': '대체공휴일(한글날)',
+    '2027-12-27': '대체공휴일(성탄절)',
+    '2028-10-03': '추석·개천절',
+    '2028-10-05': '대체공휴일(추석)',
+    '2028-04-12': '국회의원선거'
+  };
+  function holidayShort(ds) { return KR_HOLIDAYS[ds] || ''; }
+  function holidayNote(ds) { return KR_HOLIDAY_NOTE[ds] || KR_HOLIDAYS[ds] || ''; }
+
   const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const WEEK_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   const DAY_LABELS = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' };
@@ -74,14 +170,7 @@
   const STORAGE_AI_CHAT_KEY = 'family-hub:ai-chat:v1';
   const SESSION_UNLOCK_KEY = 'family-hub:unlocked';
 
-  const AI_QUICK = [
-    '수익화 제일 가까운 채널?',
-    '오늘 할 일 정리',
-    '식당 후보 골라줘',
-    '게임 아이디어 추천',
-    '오늘 애들 학원 몇 시야?',
-    '첫째 수학 진도 얼마나 나갔어?'
-  ];
+  /* AI 추천 질문 칩은 제거됨 (사용자 요청: 예시 같은 건 없애줘) */
 
   const GHOST_MEMBER = { id: '__ghost', name: '나간 멤버', emoji: '👤', color: '#9CA3AF' };
 
@@ -1708,6 +1797,7 @@
 
   function showView(name) {
     $$('.view').forEach(v => v.classList.toggle('active', v.dataset.view === name));
+    if (dom.app) dom.app.classList.toggle('tab-ai', name === 'ai');
   }
 
   function switchTab(id) {
@@ -1914,13 +2004,18 @@
       const ds = toDateStr(d);
       const evs = eventsOnDate(ds);
       const isToday = ds === t, isSel = ds === ui.selectedDate;
+      const dow = d.getDay();
+      const hol = holidayShort(ds);
       const dots = evs.slice(0, 4).map(e => '<span class="cal-dot" style="background:' + memberOf(e.author_id).color + '"></span>').join('');
       const titles = evs.slice(0, 2).map(e => {
         const a = memberOf(e.author_id);
         return '<span class="cal-ev" style="background:' + hexToRgba(a.color, 0.16) + ';color:' + darken(a.color, 0.3) + '">' + esc(e.title) + '</span>';
       }).join('');
-      return '<button type="button" class="cal-cell' + (isToday ? ' today' : '') + (isSel ? ' selected' : '') + (evs.length ? ' has-ev' : '') + '" data-action="select-date" data-date="' + ds + '" aria-label="' + escAttr(fmtKoreanDate(ds) + (evs.length ? ', 일정 ' + evs.length + '개' : '')) + '"' + (isSel ? ' aria-pressed="true"' : '') + '>' +
+      const cellCls = 'cal-cell' + (dow === 0 ? ' is-sun' : '') + (dow === 6 ? ' is-sat' : '') + (hol ? ' is-holiday' : '') + (isToday ? ' today' : '') + (isSel ? ' selected' : '') + (evs.length ? ' has-ev' : '');
+      const aria = fmtKoreanDate(ds) + (hol ? ', 공휴일 ' + holidayNote(ds) : '') + (evs.length ? ', 일정 ' + evs.length + '개' : '');
+      return '<button type="button" class="' + cellCls + '" data-action="select-date" data-date="' + ds + '" aria-label="' + escAttr(aria) + '"' + (isSel ? ' aria-pressed="true"' : '') + '>' +
         '<span class="cal-num">' + d.getDate() + '</span>' +
+        (hol ? '<span class="cal-holiday" title="' + escAttr(holidayNote(ds)) + '">' + esc(hol) + '</span>' : '') +
         '<span class="cal-dots">' + dots + '</span>' +
         '<span class="cal-evs">' + titles + (evs.length > 2 ? '<span class="cal-more">+' + (evs.length - 2) + '</span>' : '') + '</span>' +
       '</button>';
@@ -1929,9 +2024,13 @@
     const sel = ui.selectedDate || t;
     dom.agendaTitle.textContent = fmtKoreanDate(sel) + (sel === t ? ' · 오늘' : sel === addDaysStr(t, 1) ? ' · 내일' : sel === addDaysStr(t, -1) ? ' · 어제' : '');
     const selEvents = eventsOnDate(sel);
-    dom.agendaList.innerHTML = selEvents.length
+    const selHol = holidayShort(sel);
+    const holBadge = selHol
+      ? '<div class="agenda-holiday" role="note"><span class="agenda-holiday-flag" aria-hidden="true">🎌</span><span>공휴일 · ' + esc(holidayNote(sel)) + '</span></div>'
+      : '';
+    dom.agendaList.innerHTML = holBadge + (selEvents.length
       ? selEvents.map(eventCardHTML).join('')
-      : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">🌤️</div><div class="empty-title">이 날은 아직 일정이 없어요</div><div class="empty-desc">‘＋ 일정’으로 첫 일정을 추가해 보세요.</div></div>';
+      : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">🌤️</div><div class="empty-title">이 날은 아직 일정이 없어요</div><div class="empty-desc">‘＋ 일정’으로 첫 일정을 추가해 보세요.</div></div>');
 
     const upcoming = state.events
       .filter(e => e.date >= t)
@@ -3266,7 +3365,9 @@
 
     dom.aiTtsToggle.classList.toggle('on', aiTtsOn);
     dom.aiTtsToggle.setAttribute('aria-pressed', aiTtsOn ? 'true' : 'false');
-    dom.aiTtsToggle.textContent = aiTtsOn ? '🔊 읽어주기 ON' : '🔇 읽어주기 OFF';
+    dom.aiTtsToggle.textContent = aiTtsOn ? '🔊' : '🔇';
+    dom.aiTtsToggle.setAttribute('aria-label', aiTtsOn ? '읽어주기 끄기 (지금 켜짐)' : '읽어주기 켜기 (지금 꺼짐)');
+    dom.aiTtsToggle.title = aiTtsOn ? '읽어주기 ON' : '읽어주기 OFF';
     dom.aiStopTts.hidden = !ui.speaking;
 
     const hints = [];
@@ -3288,8 +3389,10 @@
 
   function renderAI() {
     if (!dom.aiMessages) return;
-    dom.aiChips.innerHTML = AI_QUICK.map(q =>
-      '<button type="button" class="ai-chip" data-action="ai-chip" data-q="' + escAttr(q) + '">' + esc(q) + '</button>').join('');
+    if (dom.aiChips) {
+      dom.aiChips.innerHTML = '';
+      dom.aiChips.hidden = true;
+    }
 
     const el = dom.aiMessages;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
@@ -3297,7 +3400,7 @@
       el.innerHTML = '<div class="ai-empty">' +
         '<div class="empty-emoji" aria-hidden="true">🤖</div>' +
         '<div class="empty-title">우리 집 AI에게 물어보세요!</div>' +
-        '<div class="empty-desc">일정·할 일·식당 투표·게임 보드·유튜브 수익화·학습 데이터를 함께 보고 답해요.<br>아래 추천 질문을 눌러도 되고, 🎤 마이크 버튼을 눌러 말해도 돼요!</div>' +
+        '<div class="empty-desc">일정·할 일·식당 투표·게임 보드·유튜브 수익화·학습 데이터를 함께 보고 답해요.<br>궁금한 걸 적거나 🎤 마이크 버튼을 누르고 말해 보세요!</div>' +
       '</div>';
     } else {
       el.innerHTML = aiMessages.map(aiMessageHTML).join('') +
@@ -4245,7 +4348,7 @@
       'cal-title', 'cal-grid', 'agenda-title', 'agenda-list', 'upcoming-list', 'polls-list',
       'chore-date-label', 'chore-today-btn', 'chore-summary', 'chore-list',
       'games-summary', 'games-board', 'yt-summary', 'yt-filter', 'yt-basis', 'yt-list',
-      'study-filter', 'study-body', 'ai-badge', 'ai-tts-toggle', 'ai-stop-tts', 'ai-hint', 'ai-messages', 'ai-chips', 'ai-form', 'ai-mic', 'ai-input', 'ai-send',
+      'study-filter', 'study-body', 'ai-badge', 'ai-tts-toggle', 'ai-stop-tts', 'ai-hint', 'ai-messages', 'ai-form', 'ai-mic', 'ai-input', 'ai-send',
       'settings-body', 'welcome-overlay', 'welcome-members', 'lock-overlay', 'lock-form', 'lock-input', 'lock-error', 'lock-forgot', 'overlay-root', 'toast-root'];
     ids.forEach(id => {
       dom[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
