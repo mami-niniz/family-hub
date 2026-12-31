@@ -19,8 +19,6 @@
   const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const SUPABASE_ANON_KEY = String(CFG.SUPABASE_ANON_KEY || '').trim();
   const FAMILY_CODE = String(CFG.FAMILY_CODE || '').trim() || 'our-family';
-  const YOUTUBE_API_KEY = String(CFG.YOUTUBE_API_KEY || '').trim();
-  const YT_API_READY = /^AIza[0-9A-Za-z\-_]{20,}$/.test(YOUTUBE_API_KEY);
 
   const TABS = [
     { id: 'chat', label: '채팅', emoji: '💬' },
@@ -1013,6 +1011,79 @@
     m = s.match(/youtube\.com\/(?:c|user)\/([^\/?#\s]+)/);
     if (m) return { type: 'username', value: m[1] };
     return null;
+  }
+
+  /* ---------- 유튜브 자동 불러오기 (/api/youtube · API 키 없이 무료) ----------
+     · 구독자 수 · 총 동영상 수 · 최근 90일 업로드 수를 서버 함수에서 읽어 와요.
+     · 총 동영상 수는 DB 컬럼이 없어서 이 기기의 localStorage에만 기억해요. (DB 오류 없음)
+     · 시청시간·쇼츠 조회수는 절대 자동으로 덮어쓰지 않아요. */
+  const YT_META_KEY = 'fh_yt_meta_v1';
+  function loadYtMetaMap() {
+    try { const m = JSON.parse(localStorage.getItem(YT_META_KEY) || '{}'); return (m && typeof m === 'object') ? m : {}; }
+    catch (e) { return {}; }
+  }
+  function saveYtMetaMap(map) {
+    try { localStorage.setItem(YT_META_KEY, JSON.stringify(map)); } catch (e) { /* 저장 공간이 없으면 그냥 넘어가요 */ }
+  }
+  function ytIdentifierKeys(channelId, channelUrl) {
+    const keys = [];
+    const id = String(channelId || '').trim();
+    if (/^UC[\w-]{10,}$/.test(id)) keys.push('id:' + id);
+    const ident = parseYoutubeIdentifier(channelUrl || '');
+    if (ident) {
+      if (ident.type === 'id') { const k = 'id:' + ident.value; if (keys.indexOf(k) < 0) keys.push(k); }
+      else if (ident.type === 'handle') keys.push('handle:' + ident.value.toLowerCase());
+      else keys.push(ident.type + ':' + ident.value.toLowerCase());
+    }
+    return keys;
+  }
+  function rememberYtMeta(channelId, channelUrl, data, fallbackTitle) {
+    if (!data) return;
+    const map = loadYtMetaMap();
+    const keys = ytIdentifierKeys(channelId || data.channelId, channelUrl || data.url);
+    if (data.channelId) { const k = 'id:' + data.channelId; if (keys.indexOf(k) < 0) keys.push(k); }
+    if (data.handle) { const k = 'handle:' + String(data.handle).toLowerCase(); if (keys.indexOf(k) < 0) keys.push(k); }
+    if (!keys.length) return;
+    const incomingTotal = (data.totalVideos === undefined) ? null : data.totalVideos;
+    const incomingUploads = (data.uploads90d === undefined) ? null : data.uploads90d;
+    keys.forEach(k => {
+      const prev = map[k] || {};
+      map[k] = {
+        title: data.title || prev.title || fallbackTitle || '',
+        handle: data.handle || prev.handle || '',
+        totalVideos: (incomingTotal != null) ? incomingTotal : (prev.totalVideos != null ? prev.totalVideos : null),
+        uploads90d: (incomingUploads != null) ? incomingUploads : (prev.uploads90d != null ? prev.uploads90d : null),
+        uploads90dCapped: (incomingUploads != null) ? !!data.uploads90dCapped : !!prev.uploads90dCapped,
+        fetchedAt: data.fetchedAt || prev.fetchedAt || nowISO()
+      };
+    });
+    saveYtMetaMap(map);
+  }
+  function ytMetaFor(c) {
+    const map = loadYtMetaMap();
+    const keys = ytIdentifierKeys(c && c.channel_id, c && c.channel_url);
+    for (let i = 0; i < keys.length; i++) { if (map[keys[i]]) return map[keys[i]]; }
+    return null;
+  }
+  function ytUploadsText(data) {
+    if (!data || data.uploads90d == null) return '';
+    const n = fmtNum(data.uploads90d);
+    return data.uploads90dCapped
+      ? ('최근 90일 업로드 ' + n + '개 이상(RSS 최대 15건)')
+      : ('최근 90일 업로드 ' + n + '개');
+  }
+  async function fetchYoutubeInfo(rawUrl) {
+    const target = String(rawUrl || '').trim();
+    if (!target) return { ok: false, error: '유튜브 채널 주소나 @핸들을 먼저 입력해 주세요.' };
+    let res, data = null;
+    try {
+      res = await fetch('./api/youtube?url=' + encodeURIComponent(target), { headers: { 'Accept': 'application/json' }, cache: 'no-store' });
+      try { data = await res.json(); } catch (e) { data = null; }
+    } catch (e) {
+      return { ok: false, error: '인터넷 연결을 확인해 주세요.' };
+    }
+    if (!data || typeof data !== 'object') return { ok: false, error: '서버 응답을 읽지 못했어요. (HTTP ' + res.status + ')' };
+    return data;
   }
 
   /* ---------- 학습 ---------- */
@@ -2945,6 +3016,10 @@
     else if (p.achievedStage === 1) { badge = '🎉 1단계 달성'; badgeClass = 'green'; }
     else { badge = '🌱 수익화 준비 중'; badgeClass = ''; }
     const url = c.channel_url ? shortYtUrl(c.channel_url) : '';
+    const meta = ytMetaFor(c);
+    const totalVideosChip = (meta && meta.totalVideos != null)
+      ? '<span class="yt-status tvid" title="YouTube 채널 페이지 기준">총 동영상 ' + fmtNum(meta.totalVideos) + '개</span>'
+      : '';
 
     return '<article class="card yt-card" data-id="' + escAttr(c.id) + '">' +
       '<div class="yt-head">' +
@@ -2954,9 +3029,11 @@
           '<div class="yt-meta">' +
             '<span class="chip-author" style="background:' + hexToRgba(a.color, 0.15) + ';color:' + darken(a.color, 0.28) + '">' + esc(a.emoji) + ' ' + esc(a.name) + '</span>' +
             '<span class="yt-status ' + badgeClass + '">' + badge + '</span>' +
+            totalVideosChip +
             (url ? '<span class="yt-url">' + esc(url) + '</span>' : '') +
           '</div>' +
         '</div>' +
+        '<button type="button" class="mini-btn yt-refresh-btn" data-action="yt-refresh" data-id="' + escAttr(c.id) + '" aria-label="구독자·최근 90일 업로드 새로 불러오기" title="🔄 지금 새로 불러오기">🔄</button>' +
         '<button type="button" class="mini-btn" data-action="edit-channel" data-id="' + escAttr(c.id) + '" aria-label="채널 수정" title="수정">✏️</button>' +
         '<button type="button" class="mini-btn" data-action="delete-channel" data-id="' + escAttr(c.id) + '" aria-label="채널 삭제" title="삭제">🗑️</button>' +
       '</div>' +
@@ -2984,9 +3061,6 @@
           '<button type="button" class="btn btn-primary btn-sm" data-action="yt-save-quick" data-id="' + escAttr(c.id) + '">저장</button>' +
         '</div>' +
       '</div>' +
-      (YT_API_READY
-        ? '<button type="button" class="btn btn-ghost btn-sm btn-block yt-sync-btn" data-action="yt-sync" data-id="' + escAttr(c.id) + '">🔄 구독자 수 자동 불러오기 (YouTube Data API)</button>'
-        : '') +
     '</article>';
   }
 
@@ -3008,7 +3082,13 @@
           '<label class="field"><span class="field-label">마지막 업데이트일</span><input class="input" name="last_updated" type="date" value="' + escAttr(String(c.last_updated || todayStr()).slice(0, 10)) + '"></label>' +
         '</div>' +
         '<div class="field"><span class="field-label">담당자</span><div class="chip-options">' + memberChipOptionsHTML('owner_id', c.owner_id, false) + '</div></div>' +
-        '<label class="field"><span class="field-label">채널 URL · @핸들 · 채널 ID (선택)</span><input class="input" name="channel_url" type="text" maxlength="200" placeholder="https://youtube.com/@handle 또는 @handle 또는 UC…" value="' + escAttr(c.channel_url || '') + '" autocomplete="off"></label>' +
+        '<div class="field"><span class="field-label">채널 URL · @핸들 · 채널 ID (선택)</span>' +
+          '<div class="yt-url-row">' +
+            '<input class="input" name="channel_url" type="text" maxlength="200" placeholder="https://youtube.com/@handle 또는 @handle 또는 UC…" value="' + escAttr(c.channel_url || '') + '" autocomplete="off">' +
+            '<button type="button" class="btn btn-ghost btn-sm yt-autofill-btn" data-action="yt-autofill">🔄 자동 불러오기</button>' +
+          '</div>' +
+          '<span class="hint small yt-autofill-hint" data-yt-autofill-hint aria-live="polite"></span>' +
+        '</div>' +
         '<div class="quick-grid form-grid">' +
           '<label>구독자 수<input class="input" name="subscribers" type="text" inputmode="decimal" value="' + escAttr(fmtNum(c.subscribers)) + '"></label>' +
           '<label>최근 1년 공개 시청시간(시간)<input class="input" name="watch_hours" type="text" inputmode="decimal" value="' + escAttr(fmtNum(c.watch_hours)) + '"></label>' +
@@ -3016,12 +3096,13 @@
           '<label>최근 90일 업로드 수<input class="input" name="uploads_90d" type="text" inputmode="numeric" value="' + escAttr(fmtNum(c.uploads_90d)) + '"></label>' +
         '</div>' +
         '<label class="field"><span class="field-label">메모 · 업로드 목표 (선택)</span><textarea class="input" name="memo" maxlength="160" rows="2" placeholder="예: 주 2회 올리기 · 다음 목표: 구독자 1,000명">' + esc(c.memo || '') + '</textarea></label>' +
-        '<p class="hint small">※ 구독자 수만 YouTube Data API로 자동 확인이 가능하고, 시청시간·쇼츠 조회수·업로드 수는 YouTube Studio의 비공개 분석 지표라서 직접 입력해야 해요.</p>',
-      onSubmit: async (fd) => {
+        '<p class="hint small">※ ‘🔄 자동 불러오기’로 구독자 수·총 동영상 수·최근 90일 업로드 수(RSS 최대 15건 기준)를 무료로 가져와요. 시청시간·쇼츠 조회수는 YouTube Studio의 비공개 분석 지표라서 직접 입력해야 해요.</p>',
+      onSubmit: async (fd, form) => {
         const name = String(fd.get('name') || '').trim();
         if (!name) { toast('채널명을 입력해 주세요.'); return false; }
         const ownerId = String(fd.get('owner_id') || '');
         if (!ownerId) { toast('담당자를 골라 주세요.'); return false; }
+        const auto = (form && form._ytAuto) ? form._ytAuto : null;
         const url = String(fd.get('channel_url') || '').trim().slice(0, 200);
         const ident = parseYoutubeIdentifier(url);
         const lastUpdated = String(fd.get('last_updated') || '').trim();
@@ -3029,7 +3110,7 @@
           name: name.slice(0, 40),
           owner_id: ownerId,
           channel_url: url,
-          channel_id: ident && ident.type === 'id' ? ident.value : (isEdit ? (ch.channel_id || '') : ''),
+          channel_id: (ident && ident.type === 'id') ? ident.value : ((auto && auto.channelId) ? auto.channelId : (isEdit ? (ch.channel_id || '') : '')),
           subscribers: Math.round(parseNumberInput(fd.get('subscribers'))),
           watch_hours: parseNumberInput(fd.get('watch_hours')),
           shorts_views: Math.round(parseNumberInput(fd.get('shorts_views'))),
@@ -3037,6 +3118,13 @@
           memo: String(fd.get('memo') || '').trim().slice(0, 160),
           last_updated: /^\d{4}-\d{2}-\d{2}$/.test(lastUpdated) ? lastUpdated : todayStr()
         };
+        if (auto) {
+          rememberYtMeta(row.channel_id, row.channel_url, {
+            channelId: auto.channelId, handle: auto.handle, title: auto.title,
+            totalVideos: auto.totalVideos, uploads90d: auto.uploads90d,
+            uploads90dCapped: auto.uploads90dCapped, fetchedAt: auto.fetchedAt
+          }, row.name);
+        }
         if (isEdit) await adapter.update('youtube_channels', c.id, row);
         else await adapter.insert('youtube_channels', Object.assign({ created_at: nowISO() }, row));
         renderAll();
@@ -3066,41 +3154,132 @@
     toast('✅ 오늘 날짜로 업데이트했어요! 수익화 진행률도 새로 계산됐어요.', 'success');
   }
 
-  async function syncYoutubeSubscribers(id) {
-    if (!YT_API_READY) {
-      toast('config.js에 YOUTUBE_API_KEY를 넣으면 구독자 수를 자동으로 불러올 수 있어요.');
-      return;
+  function ytRefreshToastText(name, data, prevCh) {
+    const parts = [];
+    if (data.subscribers != null) {
+      const prev = prevCh ? (Number(prevCh.subscribers) || 0) : null;
+      parts.push('구독자 ' + fmtNum(data.subscribers) + '명' + (prev != null && prev !== Number(data.subscribers) ? ' (기존 ' + fmtNum(prev) + '명)' : ''));
     }
+    const up = ytUploadsText(data);
+    if (up) parts.push(up);
+    if (data.totalVideos != null) parts.push('총 동영상 ' + fmtNum(data.totalVideos) + '개');
+    return '✅ ' + (data.title || name) + ' — ' + parts.join(' · ');
+  }
+
+  /* 카드의 🔄 — 구독자 수·최근 90일 업로드만 갱신해요.
+     ★ patch에 watch_hours·shorts_views를 넣지 않으므로 그 값들은 그대로 보존돼요. */
+  async function refreshYoutubeChannel(id, opts) {
+    opts = opts || {};
     const ch = state.youtube_channels.find(c => c.id === id);
-    if (!ch) return;
-    const ident = parseYoutubeIdentifier(ch.channel_url || '') || (ch.channel_id ? { type: 'id', value: ch.channel_id } : null);
-    if (!ident) { toast('채널 주소(@핸들 또는 UC… 채널 ID)를 먼저 ‘채널 수정’에서 입력해 주세요.'); return; }
-    let params;
-    if (ident.type === 'id') params = 'id=' + encodeURIComponent(ident.value);
-    else if (ident.type === 'username') params = 'forUsername=' + encodeURIComponent(ident.value);
-    else params = 'forHandle=' + encodeURIComponent(ident.value);
-    const url = 'https://www.googleapis.com/youtube/v3/channels?part=statistics&' + params + '&key=' + encodeURIComponent(YOUTUBE_API_KEY);
-    toast('🔄 구독자 수를 불러오는 중…');
-    let res, data;
-    try { res = await fetch(url); data = await res.json(); }
-    catch (e) { toast('인터넷 연결을 확인해 주세요.', 'error'); return; }
-    if (!res.ok) {
-      console.error('YouTube API error', data);
-      const msg = data && data.error && data.error.message ? data.error.message : ('HTTP ' + res.status);
-      toast('YouTube API 오류: ' + String(msg).slice(0, 120), 'long');
-      return;
+    if (!ch) return { ok: false, error: '채널을 찾지 못했어요.' };
+    const rawTarget = String(ch.channel_url || '').trim() || String(ch.channel_id || '').trim();
+    if (!rawTarget) {
+      if (!opts.silent) toast('채널 주소(@핸들 또는 UC… 채널 ID)를 먼저 ✏️ 수정에서 입력해 주세요.');
+      return { ok: false, error: '채널 주소가 없어요.' };
     }
-    const item = data && data.items && data.items[0];
-    if (!item || !item.statistics || item.statistics.hiddenSubscriberCount || item.statistics.subscriberCount == null) {
-      toast('구독자 수를 찾지 못했어요. 채널 주소(@핸들/UC ID)와 구독자 수 공개 설정을 확인해 주세요.', 'long');
-      return;
+    if (!opts.silent) toast('🔄 ' + ch.name + ' 정보를 불러오는 중…');
+    const data = await fetchYoutubeInfo(rawTarget);
+    if (!data.ok) {
+      if (!opts.silent) toast('불러오지 못했어요: ' + (data.error || '알 수 없는 오류'), 'error');
+      return { ok: false, error: data.error || '알 수 없는 오류' };
     }
-    const subs = Number(item.statistics.subscriberCount) || 0;
-    const patch = { subscribers: subs, last_updated: todayStr() };
-    if (item.id) patch.channel_id = item.id;
+
+    const prevSubs = Number(ch.subscribers) || 0;
+    const patch = { last_updated: todayStr() };
+    if (data.channelId && !ch.channel_id) patch.channel_id = data.channelId;
+    if (data.subscribers != null) patch.subscribers = Math.round(Number(data.subscribers) || 0);
+    if (data.uploads90d != null) patch.uploads_90d = Math.round(Number(data.uploads90d) || 0);
+
     await adapter.update('youtube_channels', id, patch);
-    renderAll();
-    toast('✅ 구독자 ' + fmtNum(subs) + '명으로 업데이트했어요! (시청시간·쇼츠는 직접 입력)', 'success');
+    rememberYtMeta(patch.channel_id || ch.channel_id || data.channelId, ch.channel_url || data.url, data, ch.name);
+
+    if (!opts.deferRender) {
+      renderAll();
+      toast(ytRefreshToastText(ch.name, data, { subscribers: prevSubs }), 'long');
+    }
+    return { ok: true, data: data };
+  }
+
+  let ytRefreshingAll = false;
+  async function refreshAllYoutubeChannels(btn) {
+    if (ytRefreshingAll) return;
+    const list = state.youtube_channels.slice();
+    if (!list.length) { toast('새로 불러올 채널이 없어요.'); return; }
+    ytRefreshingAll = true;
+    const origLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 불러오는 중…'; }
+    let okCount = 0, failCount = 0, lastErr = '';
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const r = await refreshYoutubeChannel(list[i].id, { silent: true, deferRender: true });
+        if (r && r.ok) okCount += 1;
+        else { failCount += 1; if (r && r.error) lastErr = r.error; }
+      }
+      renderAll();
+    } finally {
+      ytRefreshingAll = false;
+      if (btn) { btn.disabled = false; btn.textContent = origLabel || '🔄 전체'; }
+    }
+    if (okCount && !failCount) toast('✅ ' + okCount + '개 채널을 새로 불러왔어요.', 'success');
+    else if (okCount && failCount) toast('✅ ' + okCount + '개 성공 · ⚠️ ' + failCount + '개는 못 불러왔어요' + (lastErr ? ' (' + lastErr + ')' : ''), 'long');
+    else toast('불러오지 못했어요' + (lastErr ? ': ' + lastErr : ''), 'error');
+  }
+
+  /* 채널 추가/수정 모달의 ‘🔄 자동 불러오기’ — 채널명(비어 있으면)·구독자 수·최근 90일 업로드 수를 채워요. */
+  async function autofillChannelModal(el) {
+    const form = el.closest('#sheet-form');
+    if (!form) return;
+    const urlInput = form.querySelector('[name="channel_url"]');
+    const hint = form.querySelector('[data-yt-autofill-hint]');
+    const raw = String(urlInput ? urlInput.value : '').trim();
+    if (!raw) {
+      toast('채널 주소나 @핸들을 먼저 입력해 주세요.');
+      if (urlInput) { try { urlInput.focus(); } catch (e) { /* ignore */ } }
+      return;
+    }
+    const orig = el.textContent;
+    el.disabled = true;
+    el.textContent = '⏳ 불러오는 중…';
+    if (hint) { hint.textContent = 'YouTube에서 채널 정보를 불러오고 있어요…'; hint.classList.remove('err'); }
+    try {
+      const data = await fetchYoutubeInfo(raw);
+      if (!data.ok) {
+        const err = data.error || '알 수 없는 오류';
+        if (hint) { hint.textContent = '⚠️ ' + err; hint.classList.add('err'); }
+        toast('불러오지 못했어요: ' + err, 'error');
+        return;
+      }
+      const nameInput = form.querySelector('[name="name"]');
+      let nameFilled = false;
+      if (nameInput && !String(nameInput.value || '').trim() && data.title) { nameInput.value = data.title; nameFilled = true; }
+      if (data.subscribers != null) {
+        const inp = form.querySelector('[name="subscribers"]');
+        if (inp) inp.value = fmtNum(data.subscribers);
+      }
+      if (data.uploads90d != null) {
+        const inp = form.querySelector('[name="uploads_90d"]');
+        if (inp) inp.value = fmtNum(data.uploads90d);
+      }
+      if (urlInput && data.url) urlInput.value = data.url;
+      form._ytAuto = {
+        channelId: data.channelId || '', handle: data.handle || '', title: data.title || '',
+        totalVideos: (data.totalVideos === undefined ? null : data.totalVideos),
+        uploads90d: (data.uploads90d === undefined ? null : data.uploads90d),
+        uploads90dCapped: !!data.uploads90dCapped,
+        fetchedAt: data.fetchedAt || nowISO()
+      };
+      const parts = [];
+      if (data.subscribers != null) parts.push('구독자 ' + fmtNum(data.subscribers) + '명');
+      if (data.totalVideos != null) parts.push('총 동영상 ' + fmtNum(data.totalVideos) + '개');
+      const up = ytUploadsText(data);
+      if (up) parts.push(up);
+      const summary = '✅ ' + (data.title || '채널') + ' — ' + parts.join(' · ');
+      if (hint) hint.textContent = summary + (nameFilled ? ' · 채널명도 자동으로 채웠어요.' : '') + ' (시청시간·쇼츠 조회수는 직접 입력)';
+      toast(summary + (nameFilled ? ' · 채널명도 자동으로 채웠어요.' : ''), 'long');
+    } finally {
+      el.disabled = false;
+      el.textContent = orig;
+    }
   }
 
   async function deleteChannel(id) {
@@ -3942,9 +4121,7 @@
       modeBox = '<div class="mode-box"><strong>🟠 로컬 체험 모드</strong>' +
         '<p>지금은 <strong>이 기기의 브라우저</strong>에만 저장돼요. 가족 각자의 폰·태블릿에서 같이 쓰려면 <code>config.js</code>에 Supabase를 연결하세요. 방법은 <code>DEPLOY_GUIDE.md</code>에 있어요.</p></div>';
     }
-    const ytApiLine = YT_API_READY
-      ? '📺 유튜브 구독자 자동 불러오기: <strong>켜짐</strong> (YouTube Data API 키가 config.js에 있어요)'
-      : '📺 유튜브 구독자 자동 불러오기: <strong>꺼짐</strong> — <code>config.js</code>의 <code>YOUTUBE_API_KEY</code>를 넣으면 켜져요.';
+    const ytApiLine = '📺 유튜브 자동 불러오기: <strong>켜짐</strong> — 카드의 🔄 또는 ‘🔄 자동 불러오기’로 구독자·최근 90일 업로드 수를 무료로 가져와요. (<code>/api/youtube</code> · API 키 불필요)';
     const aiLine = ui.aiServerMode === 'gemini'
       ? '🤖 우리 집 AI: <strong>Gemini 연결됨</strong> (<code>/api/chat</code> 서버를 거쳐요)'
       : '🤖 우리 집 AI: <strong>체험(데모) 모드</strong> — Cloudflare Pages에 배포하고 <code>GEMINI_API_KEY</code>를 넣으면 Gemini가 답해요.';
@@ -4431,7 +4608,18 @@
     'edit-channel': (el) => { const c = state.youtube_channels.find(x => x.id === el.dataset.id); if (c) openChannelModal(c); },
     'delete-channel': (el) => deleteChannel(el.dataset.id),
     'yt-save-quick': (el) => saveQuickYt(el.dataset.id),
-    'yt-sync': (el) => syncYoutubeSubscribers(el.dataset.id),
+    'yt-refresh': (el) => {
+      if (el.dataset.busy === '1') return;
+      el.dataset.busy = '1';
+      const orig = el.textContent;
+      el.textContent = '⏳';
+      el.disabled = true;
+      return refreshYoutubeChannel(el.dataset.id).finally(() => {
+        if (document.body.contains(el)) { el.disabled = false; el.textContent = orig; delete el.dataset.busy; }
+      });
+    },
+    'yt-refresh-all': (el) => refreshAllYoutubeChannels(el),
+    'yt-autofill': (el) => autofillChannelModal(el),
     'yt-basis': (el) => { settings.ytBasis = el.dataset.basis || 'auto'; saveSettings(); renderYoutube(); },
     'yt-filter': (el) => { ui.ytFilter = el.dataset.id || 'all'; renderYoutube(); },
 

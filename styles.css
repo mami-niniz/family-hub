@@ -970,6 +970,24 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .yt-quick-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .yt-updated { font-size: 11px; color: var(--muted); font-weight: 600; line-height: 1.4; }
 .yt-sync-btn { margin-top: 8px; }
+
+/* 유튜브 자동 불러오기 (🔄 카드 새로고침 · 전체 새로고침 · 모달 자동 불러오기) */
+.yt-view-title { min-width: 0; }
+.yt-head-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.yt-head-actions .btn { min-height: 40px; }
+.yt-refresh-all-btn { white-space: nowrap; padding: 0 10px; }
+.yt-status.tvid { background: #EAF2FF; color: #2B5CA8; }
+.yt-refresh-btn { color: #2B5CA8; }
+.yt-url-row { display: flex; align-items: stretch; gap: 8px; }
+.yt-url-row .input { flex: 1 1 auto; min-width: 0; }
+.yt-autofill-btn { flex: 0 0 auto; min-height: 46px; white-space: nowrap; }
+.yt-autofill-hint { display: block; }
+.yt-autofill-hint:empty { display: none; }
+.yt-autofill-hint.err { color: #C43B3B; }
+@media (max-width: 420px) {
+  .yt-autofill-btn { padding: 0 9px; font-size: 12.5px; }
+  .yt-refresh-all-btn { padding: 0 8px; }
+}
 .form-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 0; }
 .form-grid label { font-size: 12px; font-weight: 800; color: var(--ink-2); gap: 6px; }
 .form-grid input.input { text-align: left; font-size: 14.5px; min-height: 46px; border-radius: 14px; padding: 10px 12px; }
