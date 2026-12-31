@@ -650,6 +650,12 @@
         save();
         return r;
       },
+      async insertMany(table, rows) {
+        const list = (rows || []).map(row => normalizeRow(table, row));
+        list.forEach(r => state[table].push(r));
+        save();
+        return list;
+      },
       async update(table, id, patch) {
         const r = state[table].find(x => x.id === id);
         if (r) { Object.assign(r, patch); save(); }
@@ -808,6 +814,24 @@
         if (res.error) { ownEcho.delete(table + ':' + payload.id); throw toErr(res.error); }
         upsertLocal(table, res.data);
         return res.data;
+      },
+      /* 여러 날 일정처럼 같은 내용의 행을 한 번에 넣을 때 (Supabase 배열 insert 1회) */
+      async insertMany(table, rows) {
+        const payloads = (rows || []).map(row => Object.assign({ id: uid(), family_code: FAMILY_CODE, created_at: nowISO() }, row));
+        if (!payloads.length) return [];
+        // ★ 실시간 메아리가 HTTP 응답보다 먼저 와도 내 글로 표시되도록 미리 표시
+        payloads.forEach(p => markOwnEcho(table, p.id));
+        let res;
+        try {
+          res = await sb.from(table).insert(payloads).select();
+        } catch (err) {
+          payloads.forEach(p => ownEcho.delete(table + ':' + p.id));
+          throw err;
+        }
+        if (res.error) { payloads.forEach(p => ownEcho.delete(table + ':' + p.id)); throw toErr(res.error); }
+        const out = Array.isArray(res.data) ? res.data : [];
+        out.forEach(r => upsertLocal(table, r));
+        return out;
       },
       async update(table, id, patch) {
         markOwnEcho(table, id);            // ★ update도 실시간 메아리(공지 고정 등)가 응답보다 먼저 올 수 있어 먼저 표시
@@ -2824,40 +2848,180 @@
     renderAll();
   }
 
+  /* -------------------------------------------------------------------
+     여러 날·반복 일정 등록 (스키마 변경 없이 날짜별 행을 한 번에 INSERT)
+     · 기존 달력·상세 보기·하루만 수정/삭제는 그대로 동작해요.
+     ------------------------------------------------------------------- */
+  const EVENT_REPEAT_MAX = 62;   // 한 번에 최대 약 2개월(62일)
+  const EVENT_REPEAT_MODES = [
+    { id: 'once', label: '하루만' },
+    { id: 'daily', label: '매일' },
+    { id: 'weekday', label: '평일(월~금)' },
+    { id: 'custom', label: '요일 직접 선택' }
+  ];
+  function eventDateDot(ds) { return String(ds || '').replace(/-/g, '.'); }
+  function buildRepeatDates(mode, start, end, days) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start || '')) return { dates: [], error: '날짜를 골라 주세요.' };
+    if (mode === 'once') return { dates: [start], error: '' };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(end || '')) return { dates: [], error: '종료일을 골라 주세요.' };
+    if (end < start) return { dates: [], error: '종료일은 시작일보다 빠를 수 없어요.' };
+    const d0 = fromDateStr(start), d1 = fromDateStr(end);
+    const span = Math.round((d1.getTime() - d0.getTime()) / 86400000) + 1;
+    if (span > 3660) return { dates: [], error: '기간이 너무 길어요. 종료일을 다시 확인해 주세요.' };
+    const daySet = {};
+    (days || []).forEach(x => { daySet[Number(x)] = true; });
+    if (mode === 'custom' && !(days || []).length) return { dates: [], error: '반복할 요일을 하나 이상 골라 주세요.' };
+    const dates = [];
+    for (let i = 0; i < span; i++) {
+      const d = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + i);
+      const dow = d.getDay();
+      const ok = mode === 'daily' ? true : mode === 'weekday' ? (dow >= 1 && dow <= 5) : !!daySet[dow];
+      if (ok) dates.push(toDateStr(d));
+    }
+    if (!dates.length) return { dates: [], error: '선택한 조건에 맞는 날짜가 없어요.' };
+    if (dates.length > EVENT_REPEAT_MAX) return { dates: dates, error: '한 번에 최대 ' + EVENT_REPEAT_MAX + '일까지만 등록할 수 있어요. (지금 ' + dates.length + '일)' };
+    return { dates: dates, error: '' };
+  }
+  function eventRepeatPreview(mode, start, end, days) {
+    if (mode === 'once') return '';
+    const res = buildRepeatDates(mode, start, end, days);
+    if (res.error) return '<span class="ev-preview-warn">⚠️ ' + esc(res.error) + '</span>';
+    const ds = res.dates;
+    const range = ds.length > 1 ? eventDateDot(ds[0]) + ' ~ ' + eventDateDot(ds[ds.length - 1]) : eventDateDot(ds[0]);
+    return '📅 총 ' + ds.length + '일 등록돼요 (' + esc(range) + ')';
+  }
+
   function openEventModal(ev) {
     const isEdit = !!ev;
     const cur = getCurrentMember();
-    const e = ev || { title: '', date: ui.selectedDate || todayStr(), time: '', memo: '', author_id: cur ? cur.id : '' };
+    const initDate = ev ? ev.date : ((ui.selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(ui.selectedDate)) ? ui.selectedDate : todayStr());
+    const e = ev || { title: '', date: initDate, time: '', memo: '', author_id: cur ? cur.id : '' };
     const memberChips = memberChipOptionsHTML('author_id', e.author_id, false);
+    // 새 일정에서만 쓰는 반복 상태 (수정 모달은 기존 1건 수정 그대로)
+    const safeStart = /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : todayStr();
+    const repeat = {
+      mode: 'once',
+      days: [fromDateStr(safeStart).getDay()],
+      daysTouched: false,
+      endTouched: false
+    };
+    const defaultEnd = addDaysStr(safeStart, 13);   // 기본: 시작일부터 2주(14일)
+    const repeatHTML = isEdit ? '' :
+      '<div class="field ev-repeat-field">' +
+        '<span class="field-label">반복 / 여러 날 등록</span>' +
+        '<div class="ev-repeat-seg" role="group" aria-label="반복 방식">' +
+          EVENT_REPEAT_MODES.map(m => '<button type="button" class="ev-seg-btn' + (m.id === 'once' ? ' active' : '') + '" data-repeat-mode="' + m.id + '" aria-pressed="' + (m.id === 'once' ? 'true' : 'false') + '">' + esc(m.label) + '</button>').join('') +
+        '</div>' +
+        '<div class="ev-repeat-extra" hidden>' +
+          '<label class="field"><span class="field-label">종료일</span><input class="input" name="end_date" type="date" value="' + escAttr(defaultEnd) + '"></label>' +
+          '<div class="ev-weekday-row" role="group" aria-label="반복할 요일" hidden>' +
+            WEEKDAYS.map((w, i) => '<button type="button" class="ev-day-btn' + (i === 0 ? ' sun' : i === 6 ? ' sat' : '') + '" data-repeat-day="' + i + '" aria-pressed="false" aria-label="' + w + '요일">' + w + '</button>').join('') +
+          '</div>' +
+        '</div>' +
+        '<div class="ev-repeat-preview" aria-live="polite" hidden></div>' +
+      '</div>';
     openFormModal({
       title: isEdit ? '✏️ 일정 수정' : '📅 새 일정 추가',
       submitLabel: isEdit ? '저장' : '추가하기',
       fieldsHTML:
         '<label class="field"><span class="field-label">일정 이름</span><input class="input" name="title" type="text" maxlength="60" required placeholder="예: 셋째 유치원 발표회" value="' + escAttr(e.title) + '"></label>' +
         '<div class="input-row">' +
-          '<label class="field"><span class="field-label">날짜</span><input class="input" name="date" type="date" required value="' + escAttr(e.date) + '"></label>' +
+          '<label class="field"><span class="field-label ev-date-label">날짜</span><input class="input" name="date" type="date" required value="' + escAttr(e.date) + '"></label>' +
           '<label class="field"><span class="field-label">시간 (선택)</span><input class="input" name="time" type="time" value="' + escAttr(e.time || '') + '"></label>' +
         '</div>' +
+        repeatHTML +
         '<label class="field"><span class="field-label">메모 (선택)</span><textarea class="input" name="memo" maxlength="200" rows="2" placeholder="준비물, 장소, 픽업 등">' + esc(e.memo || '') + '</textarea></label>' +
         '<div class="field"><span class="field-label">작성자</span><div class="chip-options">' + memberChips + '</div></div>',
+      onMount: (form) => {
+        if (isEdit) return;
+        const dateInput = form.querySelector('input[name="date"]');
+        const endInput = form.querySelector('input[name="end_date"]');
+        const extra = form.querySelector('.ev-repeat-extra');
+        const segBtns = $$('.ev-seg-btn', form);
+        const weekdayRow = form.querySelector('.ev-weekday-row');
+        const dayBtns = $$('.ev-day-btn', form);
+        const preview = form.querySelector('.ev-repeat-preview');
+        const dateLabel = form.querySelector('.ev-date-label');
+        const refresh = () => {
+          const mode = repeat.mode;
+          const start = dateInput ? dateInput.value : '';
+          const end = endInput ? endInput.value : '';
+          extra.hidden = mode === 'once';
+          if (dateLabel) dateLabel.textContent = mode === 'once' ? '날짜' : '시작일';
+          weekdayRow.hidden = mode !== 'custom';
+          segBtns.forEach(b => { const on = b.dataset.repeatMode === mode; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+          dayBtns.forEach(b => { const on = repeat.days.indexOf(Number(b.dataset.repeatDay)) >= 0; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+          preview.hidden = mode === 'once';
+          preview.innerHTML = mode === 'once' ? '' : eventRepeatPreview(mode, start, end, repeat.days);
+        };
+        segBtns.forEach(b => b.addEventListener('click', () => {
+          repeat.mode = b.dataset.repeatMode;
+          if (repeat.mode === 'custom' && !repeat.daysTouched) {
+            const s = dateInput ? dateInput.value : '';
+            repeat.days = /^\d{4}-\d{2}-\d{2}$/.test(s) ? [fromDateStr(s).getDay()] : [];
+          }
+          refresh();
+        }));
+        dayBtns.forEach(b => b.addEventListener('click', () => {
+          const dow = Number(b.dataset.repeatDay);
+          repeat.daysTouched = true;
+          const idx = repeat.days.indexOf(dow);
+          if (idx >= 0) repeat.days.splice(idx, 1); else repeat.days.push(dow);
+          refresh();
+        }));
+        const onStartChange = () => {
+          const s = dateInput ? dateInput.value : '';
+          if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+            if (!repeat.endTouched && endInput) endInput.value = addDaysStr(s, 13);   // 종료일을 직접 안 바꿨으면 2주간 유지
+            if (repeat.mode === 'custom' && !repeat.daysTouched) repeat.days = [fromDateStr(s).getDay()];
+          }
+          refresh();
+        };
+        if (dateInput) { dateInput.addEventListener('input', onStartChange); dateInput.addEventListener('change', onStartChange); }
+        if (endInput) {
+          const onEnd = () => { repeat.endTouched = true; refresh(); };
+          endInput.addEventListener('input', onEnd); endInput.addEventListener('change', onEnd);
+        }
+        refresh();
+      },
       onSubmit: async (fd) => {
         const title = String(fd.get('title') || '').trim();
         const date = String(fd.get('date') || '').trim();
         if (!title) { toast('일정 이름을 입력해 주세요.'); return false; }
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('날짜를 골라 주세요.'); return false; }
-        const row = {
-          title: title.slice(0, 60), date: date,
+        const base = {
+          title: title.slice(0, 60),
           time: String(fd.get('time') || '').trim().slice(0, 5),
           memo: String(fd.get('memo') || '').trim().slice(0, 200),
           author_id: String(fd.get('author_id') || '') || null
         };
-        if (isEdit) await adapter.update('events', e.id, row);
-        else await adapter.insert('events', Object.assign({ created_at: nowISO() }, row));
+        if (isEdit) {
+          await adapter.update('events', e.id, Object.assign({ date: date }, base));
+          const dObj = fromDateStr(date);
+          ui.selectedDate = date;
+          ui.calMonth = new Date(dObj.getFullYear(), dObj.getMonth(), 1);
+          renderAll();
+          toast('일정을 수정했어요.', 'success');
+          return;
+        }
+        let dates = [date];
+        if (repeat.mode !== 'once') {
+          const res = buildRepeatDates(repeat.mode, date, String(fd.get('end_date') || '').trim(), repeat.days);
+          if (res.error) { toast(res.error, 'error'); return false; }
+          dates = res.dates;
+        }
+        if (dates.length === 1) {
+          await adapter.insert('events', Object.assign({ created_at: nowISO() }, base, { date: dates[0] }));
+        } else {
+          const rows = dates.map(d => Object.assign({ created_at: nowISO() }, base, { date: d }));
+          if (typeof adapter.insertMany === 'function') await adapter.insertMany('events', rows);
+          else { for (const r of rows) await adapter.insert('events', r); }
+        }
         const dObj = fromDateStr(date);
         ui.selectedDate = date;
         ui.calMonth = new Date(dObj.getFullYear(), dObj.getMonth(), 1);
         renderAll();
-        toast(isEdit ? '일정을 수정했어요.' : '일정을 추가했어요! 📅', 'success');
+        toast(dates.length > 1 ? '✅ ' + dates.length + '일 일정이 한 번에 등록됐어요!' : '일정을 추가했어요! 📅', 'success');
       }
     });
   }

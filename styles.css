@@ -1631,6 +1631,46 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.5; }
 }
 .chip-option input:focus-visible + .chip-face { outline: 3px solid rgba(242, 107, 77, .45); outline-offset: 2px; }
 
+/* ============ 일정: 반복 / 여러 날 등록 ============ */
+.ev-repeat-field { gap: 8px; }
+.ev-repeat-seg {
+  display: flex; align-items: center; gap: 3px;
+  background: #F6ECE4; border-radius: 14px; padding: 3px;
+}
+.ev-seg-btn {
+  flex: 1 1 auto; min-width: 0;
+  min-height: 40px; padding: 0 5px;
+  border-radius: 11px;
+  font-size: 12.5px; font-weight: 800; letter-spacing: -0.02em;
+  color: var(--ink-2); white-space: nowrap;
+  transition: background .12s ease, color .12s ease, box-shadow .12s ease;
+}
+.ev-seg-btn.active { background: #fff; color: var(--coral-dark); box-shadow: var(--shadow-sm); }
+.ev-seg-btn:focus-visible { outline: 3px solid rgba(242, 107, 77, .45); outline-offset: 1px; }
+.ev-repeat-extra { display: grid; gap: 9px; }
+.ev-weekday-row { display: flex; gap: 6px; }
+.ev-day-btn {
+  flex: 1 1 0; min-width: 0; height: 44px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line); background: #fff;
+  font-size: 13.5px; font-weight: 800; color: var(--ink-2);
+  transition: background .12s ease, border-color .12s ease, color .12s ease, transform .1s ease;
+}
+.ev-day-btn.sun { color: #D0483F; }
+.ev-day-btn.sat { color: #3D6BC9; }
+.ev-day-btn:active { transform: scale(.93); }
+.ev-day-btn.on {
+  background: var(--coral); border-color: var(--coral); color: #fff;
+  box-shadow: 0 3px 8px rgba(242, 107, 77, .28);
+}
+.ev-day-btn:focus-visible { outline: 3px solid rgba(242, 107, 77, .45); outline-offset: 2px; }
+.ev-repeat-preview {
+  font-size: 12.5px; font-weight: 800; color: var(--coral-dark);
+  background: #FFF3EC; border-radius: 12px;
+  padding: 8px 11px; line-height: 1.4; word-break: keep-all;
+}
+.ev-preview-warn { color: #B93A3A; font-weight: 800; }
+
 .emoji-row { display: flex; flex-direction: column; gap: 8px; }
 .emoji-input { width: 86px; text-align: center; font-size: 22px; padding: 6px 8px; }
 .emoji-grid {
