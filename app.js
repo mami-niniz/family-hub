@@ -1,0 +1,4435 @@
+/* =====================================================================
+   우리 가족 허브 · app.js
+   ---------------------------------------------------------------------
+   · 빌드 없이 바로 실행되는 순수 JavaScript (index.html 에서 불러요)
+   · 탭: 채팅 · 일정 · 투표 · 할 일 · 게임 · 유튜브 · 학습 · AI (+ 설정)
+   · 저장 방식 2가지
+       1) 로컬 체험 모드 (기본): 브라우저 localStorage 에 저장
+       2) Supabase 실시간 모드: config.js 에 주소/키를 채우면 켜져요
+   · 우리 집 AI: 배포된 /api/chat (Gemini 프록시)을 부르고,
+     로컬 파일·localhost 에서는 가족 데이터를 직접 계산한 체험(데모) 답변을 돌려줘요.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  /* ===================================================================
+     1. 설정 · 상수
+     =================================================================== */
+  const CFG = window.FAMILY_HUB_CONFIG || {};
+  const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const SUPABASE_ANON_KEY = String(CFG.SUPABASE_ANON_KEY || '').trim();
+  const FAMILY_CODE = String(CFG.FAMILY_CODE || '').trim() || 'our-family';
+  const YOUTUBE_API_KEY = String(CFG.YOUTUBE_API_KEY || '').trim();
+  const YT_API_READY = /^AIza[0-9A-Za-z\-_]{20,}$/.test(YOUTUBE_API_KEY);
+
+  const TABS = [
+    { id: 'chat', label: '채팅', emoji: '💬' },
+    { id: 'dates', label: '일정', emoji: '📅' },
+    { id: 'polls', label: '투표', emoji: '🍽️' },
+    { id: 'chores', label: '할 일', emoji: '✅' },
+    { id: 'games', label: '게임', emoji: '🎮' },
+    { id: 'youtube', label: '유튜브', emoji: '📺' },
+    { id: 'study', label: '학습', emoji: '📚' },
+    { id: 'ai', label: 'AI', emoji: '🤖' }
+  ];
+
+  const STATUSES = [
+    { id: 'idea', label: '아이디어', emoji: '💡', color: '#F59E0B' },
+    { id: 'making', label: '만들기', emoji: '🛠️', color: '#3B82F6' },
+    { id: 'test', label: '테스트', emoji: '🧪', color: '#8B5CF6' },
+    { id: 'done', label: '완료', emoji: '🎉', color: '#10B981' }
+  ];
+  const STATUS_MAP = {};
+  STATUSES.forEach(s => { STATUS_MAP[s.id] = s; });
+
+  const DEFAULT_MEMBERS = [
+    { name: '엄마', emoji: '🌷', color: '#E8618C' },
+    { name: '아빠', emoji: '🧢', color: '#3B82F6' },
+    { name: '첫째', emoji: '🦊', color: '#F59E0B' },
+    { name: '둘째', emoji: '🐰', color: '#8B5CF6' },
+    { name: '셋째', emoji: '🐥', color: '#10B981' }
+  ];
+
+  const COLOR_PRESETS = ['#E8618C', '#F26B4D', '#F59E0B', '#EAB308', '#10B981', '#14B8A6', '#3B82F6', '#6366F1', '#8B5CF6', '#A855F7', '#64748B'];
+  const EMOJI_PRESETS = ['🌷', '🧢', '🦊', '🐰', '🐥', '👩', '👨', '👧', '👦', '🧒', '👶', '👵', '👴', '🐻', '🐼', '🐨', '🐯', '🦁', '🐶', '🐱', '🌟', '🍀', '🎈', '🚀', '⚽', '🎨', '🎮', '📚', '🎵', '🍕', '🍓', '🐣'];
+
+  const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  const WEEK_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const DAY_LABELS = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' };
+  const DAY_KEYS_BY_INDEX = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+  const PHONE_KINDS = [
+    { id: 'english', label: '전화영어', emoji: '📞', color: '#3B82F6' },
+    { id: 'korean', label: '전화국어', emoji: '📖', color: '#8B5CF6' },
+    { id: 'other', label: '기타', emoji: '🎧', color: '#64748B' }
+  ];
+  const PHONE_KIND_MAP = {};
+  PHONE_KINDS.forEach(k => { PHONE_KIND_MAP[k.id] = k; });
+
+  const TABLES = ['family_members', 'messages', 'events', 'restaurant_polls', 'poll_options', 'poll_votes', 'chores', 'game_tasks', 'youtube_channels', 'academy_schedules', 'phone_classes', 'math_progress'];
+  const CONTENT_TABLES = TABLES.filter(t => t !== 'family_members');
+
+  const STORAGE_DATA_KEY = 'family-hub:data:v1';
+  const STORAGE_SETTINGS_KEY = 'family-hub:settings:v1';
+  const STORAGE_AI_CHAT_KEY = 'family-hub:ai-chat:v1';
+  const SESSION_UNLOCK_KEY = 'family-hub:unlocked';
+
+  const AI_QUICK = [
+    '수익화 제일 가까운 채널?',
+    '오늘 할 일 정리',
+    '식당 후보 골라줘',
+    '게임 아이디어 추천',
+    '오늘 애들 학원 몇 시야?',
+    '첫째 수학 진도 얼마나 나갔어?'
+  ];
+
+  const GHOST_MEMBER = { id: '__ghost', name: '나간 멤버', emoji: '👤', color: '#9CA3AF' };
+
+  /* ===================================================================
+     2. 유틸리티
+     =================================================================== */
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  const escAttr = esc;
+
+  function hexToRgba(hex, a) {
+    let h = String(hex || '').replace('#', '');
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) h = 'F26B4D';
+    const n = parseInt(h, 16);
+    return 'rgba(' + ((n >> 16) & 255) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ', ' + a + ')';
+  }
+
+  function darken(hex, amount) {
+    let h = String(hex || '').replace('#', '');
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) h = 'F26B4D';
+    const n = parseInt(h, 16);
+    let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    r = Math.round(r * (1 - amount)); g = Math.round(g * (1 - amount)); b = Math.round(b * (1 - amount));
+    return '#' + [r, g, b].map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+
+  function toDateStr(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function fromDateStr(s) {
+    const parts = String(s || '').split('-').map(Number);
+    const y = parts[0] || 1970, m = parts[1] || 1, d = parts[2] || 1;
+    return new Date(y, m - 1, d);
+  }
+  function todayStr() { return toDateStr(new Date()); }
+  function addDaysStr(dateStr, n) { const d = fromDateStr(dateStr); d.setDate(d.getDate() + n); return toDateStr(d); }
+  function nowISO() { return new Date().toISOString(); }
+  function nowMs() { return Date.now(); }
+  function dayKeyOfDate(d) { return DAY_KEYS_BY_INDEX[d.getDay()]; }
+  function todayDayKey() { return dayKeyOfDate(new Date()); }
+
+  function fmtKoreanDate(dateStr, withYear) {
+    const d = fromDateStr(dateStr);
+    return (withYear ? d.getFullYear() + '년 ' : '') + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WEEKDAYS[d.getDay()] + '요일';
+  }
+  function fmtDateShort(val) {
+    if (!val) return '—';
+    const ds = String(val).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return '—';
+    const d = fromDateStr(ds);
+    return (d.getMonth() + 1) + '월 ' + d.getDate() + '일';
+  }
+  function relativeDayLabel(dateStr) {
+    const t = todayStr();
+    if (dateStr === t) return '오늘';
+    if (dateStr === addDaysStr(t, 1)) return '내일';
+    if (dateStr === addDaysStr(t, -1)) return '어제';
+    return fmtKoreanDate(dateStr);
+  }
+  function fmtTime12(hhmm) {
+    if (!hhmm) return '';
+    const parts = String(hhmm).split(':');
+    const h = parseInt(parts[0], 10) || 0;
+    const mm = parts[1] || '00';
+    const ampm = h < 12 ? '오전' : '오후';
+    let hh = h % 12; if (hh === 0) hh = 12;
+    return ampm + ' ' + hh + ':' + mm;
+  }
+  function fmtTimeParts(hhmm) {
+    if (!hhmm) return { ampm: '', hhmm: '종일' };
+    const parts = String(hhmm).split(':');
+    const h = parseInt(parts[0], 10) || 0;
+    const mm = parts[1] || '00';
+    const ampm = h < 12 ? '오전' : '오후';
+    let hh = h % 12; if (hh === 0) hh = 12;
+    return { ampm: ampm, hhmm: hh + ':' + mm };
+  }
+  function fmtTimeHM(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const h = d.getHours();
+    const ampm = h < 12 ? '오전' : '오후';
+    let hh = h % 12; if (hh === 0) hh = 12;
+    return ampm + ' ' + hh + ':' + pad2(d.getMinutes());
+  }
+
+  function fmtNum(n) {
+    const v = Number(n) || 0;
+    try { return v.toLocaleString('ko-KR', { maximumFractionDigits: 1 }); }
+    catch (e) { return String(v); }
+  }
+  function trimZero(v) { return String(Math.round(v * 10) / 10); }
+  function formatCount(n) {
+    n = Number(n) || 0;
+    const abs = Math.abs(n);
+    if (abs >= 100000000) return trimZero(n / 100000000) + '억';
+    if (abs >= 10000) return trimZero(n / 10000) + '만';
+    return n.toLocaleString('ko-KR');
+  }
+  function parseNumberInput(raw) {
+    let s = String(raw == null ? '' : raw).trim().replace(/,/g, '').replace(/\s/g, '');
+    if (!s) return 0;
+    let mult = 1;
+    if (s.endsWith('억')) { mult = 100000000; s = s.slice(0, -1); }
+    else if (s.endsWith('만')) { mult = 10000; s = s.slice(0, -1); }
+    else if (s.endsWith('천')) { mult = 1000; s = s.slice(0, -1); }
+    s = s.replace(/(명|회|시간|개)$/, '');
+    const v = parseFloat(s.replace(/[^0-9.\-]/g, ''));
+    if (!isFinite(v) || v < 0) return 0;
+    return Math.round(v * mult * 100) / 100;
+  }
+
+  function uid() {
+    try { if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); } catch (e) { /* fallthrough */ }
+    const bytes = new Uint8Array(16);
+    try { if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes); else throw new Error('no crypto'); }
+    catch (e) { for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256); }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+
+  /* 간단 가족 PIN 용 해시 (진짜 보안이 아닌 "장난 방지 커튼" 수준이에요) */
+  function hashPin(pin, salt) {
+    let h1 = 0x811c9dc5, h2 = 0x01000193;
+    const s = String(salt || '') + ':' + String(pin || '') + ':family-hub';
+    for (let i = 0; i < s.length; i++) {
+      h1 ^= s.charCodeAt(i); h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2 ^ s.charCodeAt(i), 2654435761)) >>> 0;
+    }
+    return ('00000000' + h1.toString(16)).slice(-8) + ('00000000' + h2.toString(16)).slice(-8);
+  }
+
+  function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
+  }
+  function pickRandom(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+  function matches(row, match) {
+    return Object.keys(match).every(k => row[k] === match[k]);
+  }
+  function safeUrl(u) {
+    let s = String(u || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) {
+      if (/^[\w.-]+\.[a-z]{2,}/i.test(s)) s = 'https://' + s; else return '';
+    }
+    try {
+      const url = new URL(s);
+      return (url.protocol === 'http:' || url.protocol === 'https:') ? url.href : '';
+    } catch (e) { return ''; }
+  }
+  function normalizeUrlInput(u) {
+    let s = String(u || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    return s;
+  }
+  function shortYtUrl(u) {
+    const s = String(u || '').trim();
+    if (!s) return '';
+    return s.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '');
+  }
+
+  function hexToRgbaSafe(c, a) { return hexToRgba(c, a); }
+
+  /* ===================================================================
+     3. 상태 · 설정 · UI 상태
+     =================================================================== */
+  const state = {};
+  TABLES.forEach(t => { state[t] = []; });
+
+  const DEFAULT_SETTINGS = {
+    currentMemberId: null,
+    onboarded: false,
+    pinEnabled: false,
+    pinHash: '',
+    pinSalt: '',
+    lastTab: 'chat',
+    ytBasis: 'auto',
+    ttsOn: true,
+    /* 알림 설정 (⚙️ 설정 → 🔔 알림 설정) */
+    notifySound: true,                 // 알림음 켜기/끄기 (기본 ON)
+    notifyChat: true,                  // 알림 대상: 채팅·공지(📌) (기본 ON)
+    notifyChore: true,                 // 알림 대상: 나에게 온 할 일 (기본 ON)
+    notifyPoll: true,                  // 알림 대상: 새 식당 투표 (기본 ON)
+    notifySoundChoice: 'lucky-annyeong' // 알림음 선택: lucky-annyeong | lucky-annyeonghaseyo | chime
+  };
+  let settings = loadSettings();
+  let mode = 'local';            // 'local' | 'cloud'
+  let adapter = null;
+  let connectionStatus = '';     // Supabase realtime 상태
+
+  const ui = {
+    tab: 'chat',
+    settingsOpen: false,
+    calMonth: null,
+    selectedDate: null,
+    choreDate: null,
+    studyDay: null,
+    studyFilter: 'all',
+    ytFilter: 'all',
+    rouletteActive: false,
+    roulette: {},
+    speaking: false,
+    aiServerMode: 'unknown',     // 'unknown' | 'gemini' | 'demo'
+    bootWarning: ''
+  };
+
+  let aiMessages = loadAiChat();
+  let aiBusy = false;
+  let aiTtsOn = settings.ttsOn !== false;
+  let speechSupported = false;
+  let listening = false;
+  let recognition = null;
+  let currentUtterance = null;
+  let speechTextBuffer = '';
+  let lastHeardText = '';
+  let forceChatScroll = false;
+
+  const dom = {};
+
+  function loadSettings() {
+    let s = {};
+    try { s = JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || '{}') || {}; } catch (e) { s = {}; }
+    return Object.assign({}, DEFAULT_SETTINGS, s);
+  }
+  function saveSettings() {
+    try { localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* ignore */ }
+  }
+  function loadAiChat() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(STORAGE_AI_CHAT_KEY) || '[]');
+      return Array.isArray(arr) ? arr.slice(-30) : [];
+    } catch (e) { return []; }
+  }
+  function saveAiChat() {
+    try { localStorage.setItem(STORAGE_AI_CHAT_KEY, JSON.stringify(aiMessages.slice(-30))); } catch (e) { /* ignore */ }
+  }
+
+  /* ===================================================================
+     4. 예시 데이터 (5인 가족)
+     =================================================================== */
+  function buildSampleData() {
+    const t = todayStr();
+    const now = nowMs();
+    const iso = (minsAgo) => new Date(now - minsAgo * 60000).toISOString();
+    const ids = {};
+    const family_members = DEFAULT_MEMBERS.map((m, i) => {
+      const id = uid();
+      ids[m.name] = id;
+      return { id: id, name: m.name, emoji: m.emoji, color: m.color, created_at: iso(900 - i) };
+    });
+
+    const messages = [
+      { id: uid(), author_id: ids['엄마'], text: '우리 가족 허브에 오신 걸 환영해요! 여기서 일정, 식당 투표, 할 일, 게임 아이디어, 유튜브, 학습을 같이 챙겨요 🏡', pinned: true, created_at: iso(310) },
+      { id: uid(), author_id: ids['아빠'], text: '이번 주말에 온 가족 대청소 한번 하자 💪', pinned: false, created_at: iso(260) },
+      { id: uid(), author_id: ids['첫째'], text: '게임 보드에 「뱀 게임」 아이디어 올려 뒀어요! 🐍', pinned: false, created_at: iso(190) },
+      { id: uid(), author_id: ids['둘째'], text: '유튜브에 새 영상 올렸어요! 구독자 수 확인해 주세요 🎬', pinned: false, created_at: iso(120) },
+      { id: uid(), author_id: ids['셋째'], text: '할머니 댁 가면 같이 게임 할래요!! 🐥', pinned: false, created_at: iso(45) }
+    ];
+
+    const events = [
+      { id: uid(), title: '가족 회의 (이번 주 계획 짜기)', date: t, time: '20:00', memo: '저녁 먹고 10분만 모여요!', author_id: ids['엄마'], created_at: iso(800) },
+      { id: uid(), title: '셋째 유치원 발표회', date: addDaysStr(t, 1), time: '10:30', memo: '가족 모두 오기 🎶', author_id: ids['엄마'], created_at: iso(790) },
+      { id: uid(), title: '온 가족 영화의 밤 🍿', date: addDaysStr(t, 3), time: '19:00', memo: '볼 영화는 그날 저녁에 투표로 정해요', author_id: ids['아빠'], created_at: iso(780) },
+      { id: uid(), title: '할머니 댁 방문', date: addDaysStr(t, 5), time: '11:00', memo: '점심 같이 먹고 와요 🚗', author_id: ids['아빠'], created_at: iso(770) }
+    ];
+
+    const pollOpenId = uid();
+    const optA = uid(), optB = uid(), optC = uid();
+    const pollClosedId = uid();
+    const optD = uid(), optE = uid();
+    const restaurant_polls = [
+      { id: pollOpenId, title: '오늘 저녁 메뉴 뭐 먹지?', status: 'open', winner_option_id: null, closed_at: null, created_at: iso(90) },
+      { id: pollClosedId, title: '지난 주말 저녁 메뉴', status: 'closed', winner_option_id: optD, closed_at: iso(60 * 26), created_at: iso(60 * 50) }
+    ];
+    const poll_options = [
+      { id: optA, poll_id: pollOpenId, name: '엄마표 카레', menu: '카레라이스 + 샐러드', memo: '집에 있는 재료로 만들 수 있어요', link: '', created_at: iso(88) },
+      { id: optB, poll_id: pollOpenId, name: '동네 김밥집', menu: '참치김밥 + 라면', memo: '빨리 먹기 좋아요', link: 'https://www.google.com/maps/search/?api=1&query=김밥천국', created_at: iso(86) },
+      { id: optC, poll_id: pollOpenId, name: '피자', menu: '페퍼로니 피자', memo: '셋째가 제일 좋아해요 🍕', link: '', created_at: iso(84) },
+      { id: optD, poll_id: pollClosedId, name: '치킨', menu: '후라이드 반 + 양념 반', memo: '주말엔 역시 치킨!', link: '', created_at: iso(60 * 48) },
+      { id: optE, poll_id: pollClosedId, name: '떡볶이', menu: '매운 떡볶이 + 튀김', memo: '둘째·셋째 픽!', link: '', created_at: iso(60 * 47) }
+    ];
+    const poll_votes = [
+      { id: uid(), poll_id: pollOpenId, option_id: optA, voter_id: ids['엄마'], created_at: iso(70) },
+      { id: uid(), poll_id: pollOpenId, option_id: optB, voter_id: ids['아빠'], created_at: iso(65) },
+      { id: uid(), poll_id: pollOpenId, option_id: optC, voter_id: ids['첫째'], created_at: iso(55) },
+      { id: uid(), poll_id: pollOpenId, option_id: optC, voter_id: ids['둘째'], created_at: iso(50) },
+      { id: uid(), poll_id: pollClosedId, option_id: optD, voter_id: ids['엄마'], created_at: iso(60 * 30) },
+      { id: uid(), poll_id: pollClosedId, option_id: optD, voter_id: ids['아빠'], created_at: iso(60 * 29) },
+      { id: uid(), poll_id: pollClosedId, option_id: optD, voter_id: ids['첫째'], created_at: iso(60 * 28) },
+      { id: uid(), poll_id: pollClosedId, option_id: optE, voter_id: ids['둘째'], created_at: iso(60 * 27) },
+      { id: uid(), poll_id: pollClosedId, option_id: optE, voter_id: ids['셋째'], created_at: iso(60 * 27) }
+    ];
+
+    const chores = [
+      { id: uid(), title: '설거지 하기', assignee_id: ids['아빠'], done: false, due_date: t, created_at: iso(300) },
+      { id: uid(), title: '현관 신발 정리하기', assignee_id: ids['첫째'], done: false, due_date: t, created_at: iso(295) },
+      { id: uid(), title: '내일 물통·알림장 챙기기', assignee_id: ids['둘째'], done: false, due_date: t, created_at: iso(290) },
+      { id: uid(), title: '분리수거 내놓기', assignee_id: ids['엄마'], done: true, due_date: t, created_at: iso(285) }
+    ];
+
+    const game_tasks = [
+      { id: uid(), title: '빌런퇴치: 참아라, 냥발!', memo: '출시 완료! AI 에이전트로 만든 게임 🐱', assignee_id: ids['엄마'], status: 'done', created_at: iso(900), updated_at: iso(900) },
+      { id: uid(), title: '완성 게임 #2', memo: '완성했어요! 제목을 자유롭게 바꿔 보세요 ✏️', assignee_id: ids['엄마'], status: 'done', created_at: iso(890), updated_at: iso(890) },
+      { id: uid(), title: '완성 게임 #3', memo: '완성했어요! 제목을 자유롭게 바꿔 보세요 ✏️', assignee_id: ids['엄마'], status: 'done', created_at: iso(880), updated_at: iso(880) },
+      { id: uid(), title: '구름위 원정대', memo: '만드는 중! ☁️ 하늘을 나는 모험 게임', assignee_id: ids['엄마'], status: 'making', created_at: iso(870), updated_at: iso(400) },
+      { id: uid(), title: '요트로 세계여행', memo: '만드는 중! ⛵ 세계를 돌아다니는 요트 게임', assignee_id: ids['엄마'], status: 'making', created_at: iso(860), updated_at: iso(390) },
+      { id: uid(), title: '뱀 게임 만들기', memo: '사과를 먹으면 길어져요 🐍', assignee_id: ids['첫째'], status: 'idea', created_at: iso(200), updated_at: iso(200) },
+      { id: uid(), title: '가족 퀴즈 앱', memo: '가족 생일·좋아하는 음식 맞히기 퀴즈!', assignee_id: ids['둘째'], status: 'idea', created_at: iso(180), updated_at: iso(180) },
+      { id: uid(), title: '점프 게임', memo: '장애물을 점프로 피해요! 스페이스바로 점프', assignee_id: ids['셋째'], status: 'idea', created_at: iso(160), updated_at: iso(160) },
+      { id: uid(), title: '가위바위보 대결', memo: '이모지로 가위바위보! 비기면 다시!', assignee_id: ids['아빠'], status: 'test', created_at: iso(150), updated_at: iso(140) }
+    ];
+
+    const youtube_channels = [
+      { id: uid(), name: '엄마의 살림레시피', owner_id: ids['엄마'], channel_url: 'https://www.youtube.com/@home_recipe', channel_id: '', subscribers: 680, watch_hours: 1650, shorts_views: 420000, uploads_90d: 4, memo: '주 2회 요리·살림 영상 · 다음 목표: 구독자 1,000명!', last_updated: t, created_at: iso(800) },
+      { id: uid(), name: '아빠의 공구 리뷰', owner_id: ids['아빠'], channel_url: '@dad_tools', channel_id: '', subscribers: 1240, watch_hours: 4380, shorts_views: 2100000, uploads_90d: 3, memo: '공구 리뷰 장기 채널 · 2단계 달성 유지하기!', last_updated: t, created_at: iso(790) },
+      { id: uid(), name: '주말 낚시 일기', owner_id: ids['아빠'], channel_url: 'https://www.youtube.com/@weekend_fishing', channel_id: '', subscribers: 410, watch_hours: 890, shorts_views: 3300000, uploads_90d: 5, memo: '쇼츠로 쑥쑥! 1단계까지 구독자 90명 남았어요', last_updated: t, created_at: iso(780) },
+      { id: uid(), name: '첫째의 게임 실험실', owner_id: ids['첫째'], channel_url: '@game_lab_first', channel_id: '', subscribers: 320, watch_hours: 210, shorts_views: 780000, uploads_90d: 6, memo: '마인크래프트·로블록스 게임 실험 영상 · 쇼츠 위주로 올리기', last_updated: t, created_at: iso(770) },
+      { id: uid(), name: '둘째의 댄스 다이어리', owner_id: ids['둘째'], channel_url: '@dance_diary_second', channel_id: '', subscribers: 180, watch_hours: 60, shorts_views: 150000, uploads_90d: 2, memo: '춤 추는 영상 · 주 1회 올리기 도전!', last_updated: t, created_at: iso(760) },
+      { id: uid(), name: '셋째의 장난감 놀이', owner_id: ids['셋째'], channel_url: '@toy_play_third', channel_id: '', subscribers: 45, watch_hours: 12, shorts_views: 9500, uploads_90d: 1, memo: '좋아하는 장난감 놀이 영상 · 엄마랑 같이 올려요', last_updated: t, created_at: iso(750) }
+    ];
+
+    const academy_schedules = [
+      { id: uid(), child_id: ids['첫째'], title: '수학 학원', days: ['mon', 'wed', 'fri'], time: '16:00', memo: '학원 버스 16:50 · 끝나면 아빠 픽업', created_at: iso(700) },
+      { id: uid(), child_id: ids['첫째'], title: '영어 학원', days: ['tue', 'thu'], time: '17:00', memo: '단어 20개 숙제 · 엄마 픽업', created_at: iso(690) },
+      { id: uid(), child_id: ids['둘째'], title: '태권도', days: ['mon', 'wed', 'fri'], time: '17:30', memo: '도복 챙기기 · 걸어서 하원', created_at: iso(680) },
+      { id: uid(), child_id: ids['둘째'], title: '피아노', days: ['tue'], time: '16:00', memo: '교재 챙기기 · 16:50 픽업', created_at: iso(670) },
+      { id: uid(), child_id: ids['셋째'], title: '방과후 체육', days: ['sat'], time: '10:00', memo: '운동화 챙기기 · 엄마 픽업', created_at: iso(660) }
+    ];
+
+    const phone_classes = [
+      { id: uid(), child_id: ids['첫째'], kind: 'english', title: '', days: ['mon', 'wed', 'fri'], time: '17:00', memo: '단어 10개 복습하기', done_date: null, created_at: iso(650) },
+      { id: uid(), child_id: ids['첫째'], kind: 'korean', title: '', days: ['tue', 'thu'], time: '18:00', memo: '숙제: 워크북 p.12~13', done_date: null, created_at: iso(640) },
+      { id: uid(), child_id: ids['둘째'], kind: 'english', title: '', days: ['tue', 'thu'], time: '16:30', memo: '좋아하는 문장 3개 말하기', done_date: null, created_at: iso(630) },
+      { id: uid(), child_id: ids['셋째'], kind: 'english', title: '첫걸음 전화영어', days: ['mon', 'wed', 'fri'], time: '16:00', memo: '알파벳 송 따라 부르기', done_date: null, created_at: iso(620) }
+    ];
+
+    const math_progress = [
+      { id: uid(), child_id: ids['첫째'], book: '중1 수학 (1학기)', units: [
+        { id: uid(), title: '자연수의 성질', done: true },
+        { id: uid(), title: '정수와 유리수', done: true },
+        { id: uid(), title: '유리수의 계산', done: true },
+        { id: uid(), title: '일차방정식', done: false },
+        { id: uid(), title: '좌표평면과 그래프', done: false }
+      ], created_at: iso(600) },
+      { id: uid(), child_id: ids['둘째'], book: '초등 수학 5-2', units: [
+        { id: uid(), title: '분수의 곱셈', done: true },
+        { id: uid(), title: '분수의 나눗셈', done: false },
+        { id: uid(), title: '소수의 곱셈', done: false },
+        { id: uid(), title: '다각형의 넓이', done: false }
+      ], created_at: iso(590) },
+      { id: uid(), child_id: ids['셋째'], book: '초등 수학 2-1', units: [
+        { id: uid(), title: '세 자리 수', done: true },
+        { id: uid(), title: '곱셈', done: true },
+        { id: uid(), title: '길이 재기', done: false },
+        { id: uid(), title: '시간과 시각', done: false }
+      ], created_at: iso(580) }
+    ];
+
+    return {
+      seeded: true,
+      family_members: family_members,
+      messages: messages,
+      events: events,
+      restaurant_polls: restaurant_polls,
+      poll_options: poll_options,
+      poll_votes: poll_votes,
+      chores: chores,
+      game_tasks: game_tasks,
+      youtube_channels: youtube_channels,
+      academy_schedules: academy_schedules,
+      phone_classes: phone_classes,
+      math_progress: math_progress
+    };
+  }
+
+  /* ===================================================================
+     5. 저장 어댑터 (로컬 / Supabase)
+     =================================================================== */
+  function snapshotData() {
+    const o = { seeded: true };
+    TABLES.forEach(t => { o[t] = state[t]; });
+    return o;
+  }
+
+  function createLocalAdapter() {
+    function save() {
+      try { localStorage.setItem(STORAGE_DATA_KEY, JSON.stringify(snapshotData())); }
+      catch (e) { console.error('localStorage save failed', e); toast('브라우저 저장 공간이 부족해 저장하지 못했어요.', 'error'); }
+    }
+    function normalizeRow(table, row) {
+      const r = Object.assign({}, row);
+      if (!r.id) r.id = uid();
+      if (!r.created_at) r.created_at = nowISO();
+      return r;
+    }
+    return {
+      mode: 'local',
+      async init(onExternalChange) {
+        let stored = null;
+        try { stored = JSON.parse(localStorage.getItem(STORAGE_DATA_KEY) || 'null'); } catch (e) { stored = null; }
+        if (stored && stored.seeded) {
+          TABLES.forEach(t => { state[t] = Array.isArray(stored[t]) ? stored[t] : []; });
+        } else {
+          const d = buildSampleData();
+          TABLES.forEach(t => { state[t] = d[t]; });
+          save();
+        }
+        window.addEventListener('storage', (e) => {
+          if (e.key === STORAGE_DATA_KEY && e.newValue) {
+            try {
+              const d = JSON.parse(e.newValue);
+              const prev = {};
+              TABLES.forEach(t => { prev[t] = state[t]; state[t] = Array.isArray(d[t]) ? d[t] : []; });
+              notifyLocalDiff(prev);   // 다른 탭에서 새 글·할 일·투표가 들어오면 알림
+              onExternalChange();
+            } catch (err) { /* ignore */ }
+          }
+        });
+      },
+      async insert(table, row) {
+        const r = normalizeRow(table, row);
+        state[table].push(r);
+        save();
+        return r;
+      },
+      async update(table, id, patch) {
+        const r = state[table].find(x => x.id === id);
+        if (r) { Object.assign(r, patch); save(); }
+        return r;
+      },
+      async remove(table, id) {
+        state[table] = state[table].filter(x => x.id !== id);
+        save();
+      },
+      async deleteWhere(table, match) {
+        state[table] = state[table].filter(x => !matches(x, match));
+        save();
+      },
+      async updateWhere(table, match, patch) {
+        state[table].forEach(x => { if (matches(x, match)) Object.assign(x, patch); });
+        save();
+      },
+      async replaceAllWithSample() {
+        const d = buildSampleData();
+        TABLES.forEach(t => { state[t] = d[t]; });
+        save();
+      },
+      async clearContent() {
+        CONTENT_TABLES.forEach(t => { state[t] = []; });
+        save();
+      }
+    };
+  }
+
+  function createSupabaseAdapter() {
+    let sb = null;
+
+    function toErr(error) {
+      const msg = error && (error.message || error.details || error.hint) ? (error.message || error.details || error.hint) : '알 수 없는 오류';
+      return new Error(String(msg));
+    }
+    function upsertLocal(table, row) {
+      if (!row || !row.id) return;
+      const arr = state[table];
+      const idx = arr.findIndex(x => x.id === row.id);
+      if (idx >= 0) arr[idx] = row; else arr.push(row);
+    }
+    function loadScript() {
+      return new Promise((resolve, reject) => {
+        if (window.supabase && typeof window.supabase.createClient === 'function') { resolve(); return; }
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error('Supabase 스크립트를 불러오지 못했어요.'));
+        document.head.appendChild(s);
+      });
+    }
+    function sortById(rows) { return rows.slice().sort((a, b) => String(a.id).localeCompare(String(b.id))); }
+
+    async function refreshAll() {
+      let changed = false;
+      for (const t of TABLES) {
+        const res = await sb.from(t).select('*').eq('family_code', FAMILY_CODE);
+        if (res.error) throw toErr(res.error);
+        const rows = sortById(Array.isArray(res.data) ? res.data : []);
+        if (JSON.stringify(rows) !== JSON.stringify(sortById(state[t]))) {
+          state[t] = rows;
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    return {
+      mode: 'cloud',
+      async init(onExternalChange) {
+        await loadScript();
+        sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+        await refreshAll();
+
+        // 완전히 빈 Supabase 프로젝트라면 기본 5인 가족 이름만 넣어 시작해요 (내용은 깨끗하게 비어 있음)
+        if (state.family_members.length === 0) {
+          for (const m of DEFAULT_MEMBERS) {
+            const row = { id: uid(), family_code: FAMILY_CODE, name: m.name, emoji: m.emoji, color: m.color, created_at: nowISO() };
+            const res = await sb.from('family_members').insert(row).select().single();
+            if (res.error) throw toErr(res.error);
+            state.family_members.push(res.data);
+          }
+        }
+
+        // 실시간 구독 (Realtime)
+        const channel = sb.channel('family-hub-' + FAMILY_CODE);
+        TABLES.forEach(t => {
+          channel.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: 'family_code=eq.' + FAMILY_CODE }, (payload) => {
+            try {
+              if (payload.eventType === 'DELETE') {
+                const id = payload.old && payload.old.id;
+                state[t] = state[t].filter(x => x.id !== id);
+              } else if (payload.new) {
+                const prevRow = state[t].find(x => x.id === payload.new.id) || null;
+                const isOwn = consumeOwnEcho(t, payload.new.id);
+                upsertLocal(t, payload.new);
+                if (!isOwn) handleRealtimeNotify(t, payload.eventType, payload.new, prevRow);
+              }
+              onExternalChange();
+            } catch (err) { console.error('realtime apply error', err); }
+          });
+        });
+        channel.subscribe((status) => {
+          if (status === 'SUBSCRIBED') connectionStatus = 'online';
+          else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') connectionStatus = 'error';
+          else connectionStatus = 'connecting';
+          scheduleRender();
+        });
+
+        // 안전망: 화면이 보일 때 30초마다 조용히 다시 확인 (혹시 실시간이 끊겨도 맞춰지도록)
+        setInterval(() => {
+          if (document.visibilityState !== 'visible') return;
+          refreshAll().then(changed => { if (changed) onExternalChange(); }).catch(() => {});
+        }, 30000);
+      },
+      async insert(table, row) {
+        const payload = Object.assign({ id: uid(), family_code: FAMILY_CODE, created_at: nowISO() }, row);
+        const res = await sb.from(table).insert(payload).select().single();
+        if (res.error) throw toErr(res.error);
+        upsertLocal(table, res.data);
+        markOwnEcho(table, res.data.id);   // 내가 넣은 항목은 실시간 메아리에서 알림 X
+        return res.data;
+      },
+      async update(table, id, patch) {
+        const res = await sb.from(table).update(patch).eq('id', id).eq('family_code', FAMILY_CODE).select().single();
+        if (res.error) throw toErr(res.error);
+        upsertLocal(table, res.data);
+        markOwnEcho(table, res.data.id);   // 내가 바꾼 항목은 실시간 메아리에서 알림 X
+        return res.data;
+      },
+      async remove(table, id) {
+        const res = await sb.from(table).delete().eq('id', id).eq('family_code', FAMILY_CODE);
+        if (res.error) throw toErr(res.error);
+        state[table] = state[table].filter(x => x.id !== id);
+      },
+      async deleteWhere(table, match) {
+        let q = sb.from(table).delete().eq('family_code', FAMILY_CODE);
+        Object.keys(match).forEach(k => { q = q.eq(k, match[k]); });
+        const res = await q;
+        if (res.error) throw toErr(res.error);
+        state[table] = state[table].filter(x => !matches(x, match));
+      },
+      async updateWhere(table, match, patch) {
+        let q = sb.from(table).update(patch).eq('family_code', FAMILY_CODE);
+        Object.keys(match).forEach(k => { q = q.eq(k, match[k]); });
+        const res = await q;
+        if (res.error) throw toErr(res.error);
+        state[table].forEach(x => { if (matches(x, match)) Object.assign(x, patch); });
+      },
+      async replaceAllWithSample() {
+        const sample = buildSampleData();
+        const delOrder = ['poll_votes', 'poll_options', 'restaurant_polls', 'messages', 'events', 'chores', 'game_tasks', 'youtube_channels', 'academy_schedules', 'phone_classes', 'math_progress', 'family_members'];
+        for (const t of delOrder) {
+          const res = await sb.from(t).delete().eq('family_code', FAMILY_CODE);
+          if (res.error) throw toErr(res.error);
+        }
+        const insertOrder = ['family_members', 'messages', 'events', 'restaurant_polls', 'poll_options', 'poll_votes', 'chores', 'game_tasks', 'youtube_channels', 'academy_schedules', 'phone_classes', 'math_progress'];
+        for (const t of insertOrder) {
+          const rows = (sample[t] || []).map(r => Object.assign({ family_code: FAMILY_CODE }, r));
+          if (!rows.length) continue;
+          const res = await sb.from(t).insert(rows);
+          if (res.error) throw toErr(res.error);
+        }
+        TABLES.forEach(t => { state[t] = sample[t]; });
+      },
+      async clearContent() {
+        for (const t of CONTENT_TABLES) {
+          const res = await sb.from(t).delete().eq('family_code', FAMILY_CODE);
+          if (res.error) throw toErr(res.error);
+          state[t] = [];
+        }
+      }
+    };
+  }
+
+  async function initAdapter() {
+    const cloudConfigured = /^https:\/\/[a-z0-9.-]+\.supabase\.co$/i.test(SUPABASE_URL) && SUPABASE_ANON_KEY.length > 30;
+    if (cloudConfigured) {
+      try {
+        const a = createSupabaseAdapter();
+        await a.init(handleExternalChange);
+        adapter = a;
+        mode = 'cloud';
+        return;
+      } catch (err) {
+        console.error('Supabase init failed:', err);
+        ui.bootWarning = '⚠️ Supabase에 연결하지 못해 로컬 체험 모드로 열었어요. config.js의 주소·키를 확인해 주세요.';
+      }
+    }
+    adapter = createLocalAdapter();
+    mode = 'local';
+    await adapter.init(handleExternalChange);
+  }
+
+  async function ensureMembersExist() {
+    if (state.family_members.length > 0) return;
+    for (const m of DEFAULT_MEMBERS) {
+      await adapter.insert('family_members', { name: m.name, emoji: m.emoji, color: m.color });
+    }
+  }
+
+  function handleExternalChange() { scheduleRender(); }
+
+  /* ===================================================================
+     6. 계산 도우미 (멤버 · 투표 · 유튜브 · 학습 · AI 컨텍스트)
+     =================================================================== */
+  function memberOf(id) {
+    return state.family_members.find(m => m.id === id) || GHOST_MEMBER;
+  }
+  function getCurrentMember() {
+    return state.family_members.find(m => m.id === settings.currentMemberId) || null;
+  }
+  function setCurrentMember(id) {
+    if (!state.family_members.some(m => m.id === id)) return;
+    settings.currentMemberId = id;
+    settings.onboarded = true;
+    saveSettings();
+    updateChatPlaceholder();
+    renderAll();
+    const m = memberOf(id);
+    toast('지금 나는 ' + m.emoji + ' ' + m.name + '!', 'success');
+  }
+  function defaultChildId() {
+    if (ui.studyFilter !== 'all' && state.family_members.some(m => m.id === ui.studyFilter)) return ui.studyFilter;
+    const cur = getCurrentMember();
+    const idx = state.family_members.findIndex(m => m.name === '첫째');
+    if (idx >= 0) return state.family_members[idx].id;
+    const nonParent = state.family_members.find(m => m.name !== '엄마' && m.name !== '아빠');
+    return (nonParent || state.family_members[0] || {}).id || (cur ? cur.id : '');
+  }
+  function childChipHTML(m) {
+    return '<span class="child-chip" style="background:' + hexToRgba(m.color, 0.15) + ';color:' + darken(m.color, 0.28) + '">' + esc(m.emoji) + ' ' + esc(m.name) + '</span>';
+  }
+  function memberChipOptionsHTML(name, selectedId, includeUnassigned, unassignedLabel) {
+    let html = '';
+    if (includeUnassigned) {
+      html += '<label class="chip-option"><input type="radio" name="' + escAttr(name) + '" value=""' + (!selectedId ? ' checked' : '') + '><span class="chip-face" style="--mc:#9CA3AF">' + esc(unassignedLabel || '미정') + '</span></label>';
+    }
+    state.family_members.forEach(m => {
+      html += '<label class="chip-option"><input type="radio" name="' + escAttr(name) + '" value="' + escAttr(m.id) + '"' + (m.id === selectedId ? ' checked' : '') + '><span class="chip-face" style="--mc:' + escAttr(m.color) + '"><span class="avatar xs" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' + esc(m.name) + '</span></label>';
+    });
+    return html;
+  }
+
+  /* ---------- 식당 투표 ---------- */
+  function pollStats(pollId) {
+    const opts = state.poll_options.filter(o => o.poll_id === pollId);
+    const votes = state.poll_votes.filter(v => v.poll_id === pollId);
+    const counts = {};
+    opts.forEach(o => { counts[o.id] = 0; });
+    votes.forEach(v => { if (counts[v.option_id] !== undefined) counts[v.option_id] += 1; });
+    return { opts: opts, votes: votes, counts: counts, total: votes.length };
+  }
+  function pollWinnerInfo(pollId) {
+    const st = pollStats(pollId);
+    const max = st.opts.length ? Math.max.apply(null, st.opts.map(o => st.counts[o.id] || 0)) : 0;
+    const winners = max > 0 ? st.opts.filter(o => st.counts[o.id] === max) : [];
+    return { st: st, max: max, winners: winners };
+  }
+
+  /* ---------- 유튜브 수익화 계산 ---------- */
+  const YT_STAGE1 = { subs: 500, uploads: 3, watch: 3000, shorts: 3000000 };
+  const YT_STAGE2 = { subs: 1000, uploads: 0, watch: 4000, shorts: 10000000 };
+
+  function ytBasisSetting() {
+    const b = settings.ytBasis;
+    return (b === 'watch' || b === 'shorts') ? b : 'auto';
+  }
+  function computeYtStage(ch, th) {
+    const subs = Number(ch.subscribers) || 0;
+    const watch = Number(ch.watch_hours) || 0;
+    const shorts = Number(ch.shorts_views) || 0;
+    const uploads = Number(ch.uploads_90d) || 0;
+    const watchRatio = th.watch ? watch / th.watch : 0;
+    const shortsRatio = th.shorts ? shorts / th.shorts : 0;
+    const pref = ytBasisSetting();
+    let basis;
+    if (pref === 'watch') basis = 'watch';
+    else if (pref === 'shorts') basis = 'shorts';
+    else basis = shortsRatio > watchRatio ? 'shorts' : 'watch';
+
+    const subsRatio = th.subs ? Math.min(subs / th.subs, 1) : 1;
+    const viewRatioRaw = basis === 'shorts' ? shortsRatio : watchRatio;
+    const viewRatio = Math.min(viewRatioRaw, 1);
+    const uploadRatio = th.uploads ? Math.min(uploads / th.uploads, 1) : 1;
+    const subsOk = subs >= th.subs;
+    const uploadsOk = !th.uploads || uploads >= th.uploads;
+    const viewsOk = basis === 'shorts' ? shorts >= th.shorts : watch >= th.watch;
+    const achieved = subsOk && uploadsOk && viewsOk;
+    const minRatio = Math.min(subsRatio, viewRatio, uploadRatio);
+    let percent;
+    if (achieved) percent = 100;
+    else {
+      const raw = minRatio * 100;
+      percent = (raw > 0 && raw < 1) ? 1 : Math.round(raw);
+    }
+    const remSubs = Math.max(0, th.subs - subs);
+    const remViews = Math.max(0, (basis === 'shorts' ? th.shorts : th.watch) - (basis === 'shorts' ? shorts : watch));
+    const remUploads = th.uploads ? Math.max(0, th.uploads - uploads) : 0;
+    return {
+      achieved: achieved, percent: percent, basis: basis,
+      subs: subs, subsThreshold: th.subs, subsOk: subsOk, remSubs: remSubs,
+      uploads: uploads, uploadsThreshold: th.uploads || 0, uploadsOk: uploadsOk, remUploads: remUploads,
+      viewValue: basis === 'shorts' ? shorts : watch,
+      viewThreshold: basis === 'shorts' ? th.shorts : th.watch,
+      viewsOk: viewsOk, remViews: remViews,
+      watchRatio: watchRatio, shortsRatio: shortsRatio
+    };
+  }
+  function computeYtProgress(ch) {
+    const stage1 = computeYtStage(ch, YT_STAGE1);
+    const stage2 = computeYtStage(ch, YT_STAGE2);
+    let achievedStage = 0;
+    if (stage2.achieved) achievedStage = 2;
+    else if (stage1.achieved) achievedStage = 1;
+    return { stage1: stage1, stage2: stage2, achievedStage: achievedStage };
+  }
+  function ytRemainingText(st, includeUploads) {
+    if (st.achieved) return '없음 (모두 달성!)';
+    const parts = [];
+    if (st.remSubs > 0) parts.push('구독자 ' + fmtNum(st.remSubs) + '명');
+    if (includeUploads && st.remUploads > 0) parts.push('업로드 ' + fmtNum(st.remUploads) + '개');
+    if (st.remViews > 0) {
+      if (st.basis === 'shorts') parts.push('쇼츠 조회수 ' + formatCount(st.remViews) + '회');
+      else parts.push('시청시간 ' + fmtNum(st.remViews) + '시간');
+    }
+    return parts.join(' · ') || '거의 다 됐어요!';
+  }
+  function computeYtTotals() {
+    const list = state.youtube_channels;
+    let subs = 0, stage1Only = 0, stage2Done = 0;
+    list.forEach(c => {
+      subs += Number(c.subscribers) || 0;
+      const p = computeYtProgress(c);
+      if (p.achievedStage === 2) stage2Done += 1;
+      else if (p.achievedStage === 1) stage1Only += 1;
+    });
+    return { channels: list.length, subscribers: subs, stage1Only: stage1Only, stage2Done: stage2Done, monetized: stage1Only + stage2Done };
+  }
+  function findClosestYtChannel() {
+    const items = state.youtube_channels.map(c => ({ c: c, p: computeYtProgress(c) }));
+    if (!items.length) return null;
+    const notYet = items.filter(x => x.p.achievedStage === 0).sort((a, b) => b.p.stage1.percent - a.p.stage1.percent);
+    if (notYet.length) return { item: notYet[0], target: 1 };
+    const mid = items.filter(x => x.p.achievedStage === 1).sort((a, b) => b.p.stage2.percent - a.p.stage2.percent);
+    if (mid.length) return { item: mid[0], target: 2 };
+    return { item: items[0], target: 2, allDone: true };
+  }
+  function parseYoutubeIdentifier(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    let m = s.match(/\/channel\/(UC[\w-]{10,})/);
+    if (m) return { type: 'id', value: m[1] };
+    if (/^UC[\w-]{10,}$/.test(s)) return { type: 'id', value: s };
+    m = s.match(/youtube\.com\/@([^\/?#\s]+)/);
+    if (m) return { type: 'handle', value: '@' + m[1] };
+    if (/^@[\w.\-]+$/.test(s)) return { type: 'handle', value: s };
+    m = s.match(/youtube\.com\/(?:c|user)\/([^\/?#\s]+)/);
+    if (m) return { type: 'username', value: m[1] };
+    return null;
+  }
+
+  /* ---------- 학습 ---------- */
+  function phoneKindOf(kind) { return PHONE_KIND_MAP[kind] || PHONE_KIND_MAP.other; }
+  function mathStats(book) {
+    const units = Array.isArray(book.units) ? book.units : [];
+    const done = units.filter(u => u && u.done).length;
+    const total = units.length;
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    const next = units.find(u => u && !u.done) || null;
+    return { units: units, done: done, total: total, pct: pct, next: next };
+  }
+  function sortDays(days) {
+    const arr = Array.isArray(days) ? days : [];
+    return WEEK_ORDER.filter(k => arr.includes(k));
+  }
+  function dayOrderLabel(k) { return DAY_LABELS[k] || k; }
+
+  /* ---------- AI 가족 데이터 컨텍스트 ---------- */
+  function buildFamilyContext() {
+    const t = todayStr();
+    const todayDate = fromDateStr(t);
+    const todayKey = todayDayKey();
+    const memberName = (id) => { const m = memberOf(id); return m === GHOST_MEMBER ? '나간 멤버' : m.name; };
+
+    const eventsUpcoming = state.events
+      .filter(e => e.date >= t)
+      .slice()
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.time || '').localeCompare(String(b.time || '')))
+      .slice(0, 10)
+      .map(e => ({ date: e.date, time: e.time || '', title: e.title, memo: e.memo || '', author: memberName(e.author_id) }));
+
+    const choresToday = state.chores
+      .filter(c => c.due_date === t)
+      .map(c => ({ title: c.title, assignee: c.assignee_id ? memberName(c.assignee_id) : '미정', done: !!c.done }));
+
+    const openPolls = state.restaurant_polls.filter(p => p.status !== 'closed').map(p => {
+      const st = pollStats(p.id);
+      const sorted = st.opts.slice().sort((a, b) => (st.counts[b.id] - st.counts[a.id]) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      return {
+        title: p.title,
+        totalVotes: st.total,
+        options: sorted.map(o => ({
+          name: o.name, menu: o.menu || '', memo: o.memo || '',
+          votes: st.counts[o.id] || 0,
+          voters: st.votes.filter(v => v.option_id === o.id).map(v => memberName(v.voter_id))
+        })),
+        notVoted: state.family_members.filter(m => !st.votes.some(v => v.voter_id === m.id)).map(m => m.name)
+      };
+    });
+    const closedPolls = state.restaurant_polls.filter(p => p.status === 'closed').slice(-3).map(p => {
+      const w = pollWinnerInfo(p.id);
+      return {
+        title: p.title,
+        totalVotes: w.st.total,
+        winners: w.winners.map(o => ({ name: o.name, votes: w.max })),
+        closedAt: p.closed_at || p.created_at || ''
+      };
+    });
+
+    const gameCounts = { idea: 0, making: 0, test: 0, done: 0 };
+    const gameTasks = state.game_tasks.map(g => {
+      if (gameCounts[g.status] !== undefined) gameCounts[g.status] += 1;
+      const st = STATUS_MAP[g.status];
+      return { title: g.title, status: st ? st.label : g.status, assignee: g.assignee_id ? memberName(g.assignee_id) : '미정', memo: g.memo || '' };
+    });
+
+    const ytTotals = computeYtTotals();
+    const ytChannels = state.youtube_channels.map(c => {
+      const p = computeYtProgress(c);
+      const owner = memberOf(c.owner_id);
+      return {
+        name: c.name,
+        owner: owner === GHOST_MEMBER ? '담당자 없음' : owner.name,
+        subscribers: Number(c.subscribers) || 0,
+        watchHours1y: Number(c.watch_hours) || 0,
+        shortsViews90d: Number(c.shorts_views) || 0,
+        uploads90d: Number(c.uploads_90d) || 0,
+        memo: c.memo || '',
+        lastUpdated: c.last_updated || '',
+        stage1: { achieved: p.stage1.achieved, percent: p.stage1.percent, basis: p.stage1.basis === 'shorts' ? '쇼츠' : '시청시간', remaining: ytRemainingText(p.stage1, true) },
+        stage2: { achieved: p.stage2.achieved, percent: p.stage2.percent, basis: p.stage2.basis === 'shorts' ? '쇼츠' : '시청시간', remaining: ytRemainingText(p.stage2, false) }
+      };
+    });
+
+    const academyAll = state.academy_schedules.map(a => ({
+      child: memberName(a.child_id), title: a.title,
+      days: sortDays(a.days).map(k => DAY_LABELS[k]).join(','),
+      time: a.time || '', memo: a.memo || ''
+    }));
+    const academyToday = state.academy_schedules
+      .filter(a => (a.days || []).includes(todayKey))
+      .slice()
+      .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')))
+      .map(a => ({ child: memberName(a.child_id), title: a.title, time: a.time || '', memo: a.memo || '' }));
+
+    const phoneClassesToday = state.phone_classes
+      .filter(p => (p.days || []).includes(todayKey))
+      .slice()
+      .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')))
+      .map(p => ({ child: memberName(p.child_id), kind: phoneKindOf(p.kind).label, label: p.title || '', time: p.time || '', memo: p.memo || '', doneToday: p.done_date === t }));
+
+    const phoneAll = state.phone_classes.map(p => ({
+      child: memberName(p.child_id), kind: phoneKindOf(p.kind).label,
+      days: sortDays(p.days).map(k => DAY_LABELS[k]).join(','), time: p.time || '',
+      memo: p.memo || '', doneToday: p.done_date === t
+    }));
+
+    const mathProgress = state.math_progress.map(b => {
+      const st = mathStats(b);
+      return {
+        child: memberName(b.child_id), book: b.book,
+        doneUnits: st.done, totalUnits: st.total, percent: st.pct,
+        nextUnit: st.next ? st.next.title : null,
+        units: st.units.map(u => ({ title: u.title, done: !!u.done }))
+      };
+    });
+
+    return {
+      today: t,
+      weekday: WEEKDAYS[todayDate.getDay()] + '요일',
+      familyMembers: state.family_members.map(m => ({ name: m.name, emoji: m.emoji })),
+      events: { today: eventsUpcoming.filter(e => e.date === t), upcoming: eventsUpcoming },
+      choresToday: choresToday,
+      restaurantPolls: { open: openPolls, closed: closedPolls },
+      gameBoard: { counts: gameCounts, tasks: gameTasks },
+      youtube: { totals: ytTotals, channels: ytChannels },
+      study: {
+        todayWeekday: DAY_LABELS[todayKey],
+        academyToday: academyToday,
+        academies: academyAll,
+        phoneClassesToday: phoneClassesToday,
+        phoneClasses: phoneAll,
+        mathProgress: mathProgress
+      }
+    };
+  }
+
+  /* ===================================================================
+     7. 토스트 · 시트(모달) 시스템
+     =================================================================== */
+  function toast(message, type) {
+    const root = document.getElementById('toast-root');
+    if (!root) return;
+    const el = document.createElement('div');
+    el.className = 'toast' + (type ? ' ' + type : '');
+    el.textContent = message;
+    root.appendChild(el);
+    while (root.children.length > 3) root.removeChild(root.firstChild);
+    const life = (type === 'long' || String(message).length > 42) ? 4600 : 2800;
+    setTimeout(() => {
+      el.classList.add('out');
+      setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 260);
+    }, life);
+  }
+  function handleAsyncError(err) {
+    console.error(err);
+    toast('처리하지 못했어요: ' + ((err && err.message) ? err.message : '알 수 없는 오류'), 'error');
+  }
+
+  let currentSheetOnDismiss = null;
+  let lastFocusedBeforeSheet = null;
+
+  function openSheet(opts) {
+    const root = document.getElementById('overlay-root');
+    if (!root) return null;
+    root.innerHTML = '<div class="overlay-backdrop" data-overlay-close></div>' +
+      '<div class="sheet ' + (opts.className || '') + '" role="dialog" aria-modal="true" aria-label="' + escAttr(opts.title || '메뉴') + '">' +
+        '<div class="sheet-handle" aria-hidden="true"></div>' +
+        '<header class="sheet-head">' +
+          '<h2 class="sheet-title">' + (opts.titleHTML || esc(opts.title || '')) + '</h2>' +
+          '<button type="button" class="icon-btn sheet-x" data-overlay-close aria-label="닫기">✕</button>' +
+        '</header>' +
+        '<div class="sheet-body">' + (opts.body || '') + '</div>' +
+      '</div>';
+    root.classList.add('open');
+    lastFocusedBeforeSheet = document.activeElement;
+    currentSheetOnDismiss = typeof opts.onDismiss === 'function' ? opts.onDismiss : null;
+    $$('[data-overlay-close]', root).forEach(b => b.addEventListener('click', () => closeOverlay()));
+    const sheet = $('.sheet', root);
+    if (typeof opts.onMount === 'function') opts.onMount(sheet, root);
+    setTimeout(() => {
+      const focusEl = sheet.querySelector('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), textarea, select');
+      if (focusEl) { try { focusEl.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    }, 70);
+    return sheet;
+  }
+
+  function closeOverlay() {
+    const root = document.getElementById('overlay-root');
+    if (!root) return;
+    const cb = currentSheetOnDismiss;
+    currentSheetOnDismiss = null;
+    root.classList.remove('open');
+    root.innerHTML = '';
+    if (cb) { try { cb(); } catch (e) { /* ignore */ } }
+    if (lastFocusedBeforeSheet && document.body.contains(lastFocusedBeforeSheet)) {
+      try { lastFocusedBeforeSheet.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    }
+    lastFocusedBeforeSheet = null;
+  }
+
+  function uiConfirm(opts) {
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = (val) => { if (settled) return; settled = true; resolve(val); };
+      openSheet({
+        title: opts.title || '확인',
+        className: 'confirm-sheet',
+        body: '<p class="confirm-msg">' + esc(opts.message || '') + '</p>' +
+          '<div class="sheet-actions">' +
+            '<button type="button" class="btn btn-ghost" data-cancel>' + esc(opts.cancelText || '취소') + '</button>' +
+            '<button type="button" class="btn ' + (opts.danger ? 'btn-danger' : 'btn-primary') + '" data-ok>' + esc(opts.confirmText || '확인') + '</button>' +
+          '</div>',
+        onMount(sheet) {
+          sheet.querySelector('[data-cancel]').addEventListener('click', () => { finish(false); closeOverlay(); });
+          sheet.querySelector('[data-ok]').addEventListener('click', () => { finish(true); currentSheetOnDismiss = null; closeOverlay(); });
+        },
+        onDismiss() { finish(false); }
+      });
+    });
+  }
+
+  function uiActions(title, items) {
+    openSheet({
+      title: title,
+      className: 'action-sheet',
+      body: '<div class="action-list">' + items.map((it, i) =>
+        '<button type="button" class="action-item' + (it.danger ? ' danger' : '') + '" data-idx="' + i + '">' +
+          (it.emoji ? '<span class="action-emoji">' + it.emoji + '</span>' : '') +
+          '<span>' + esc(it.label) + '</span>' +
+        '</button>').join('') + '</div>',
+      onMount(sheet) {
+        $$('[data-idx]', sheet).forEach(btn => btn.addEventListener('click', () => {
+          const it = items[parseInt(btn.dataset.idx, 10)];
+          closeOverlay();
+          if (it && typeof it.onSelect === 'function') {
+            try {
+              const r = it.onSelect();
+              if (r && typeof r.catch === 'function') r.catch(handleAsyncError);
+            } catch (err) { handleAsyncError(err); }
+          }
+        }));
+      }
+    });
+  }
+
+  function openFormModal(opts) {
+    openSheet({
+      title: opts.title,
+      className: 'form-sheet ' + (opts.sheetClass || ''),
+      body: '<form class="form" id="sheet-form" novalidate>' +
+        opts.fieldsHTML +
+        (opts.extraHTML || '') +
+        '<div class="sheet-actions">' +
+          '<button type="button" class="btn btn-ghost" data-action="close-sheet">취소</button>' +
+          '<button type="submit" class="btn btn-primary">' + esc(opts.submitLabel || '저장') + '</button>' +
+        '</div>' +
+      '</form>',
+      onMount(sheet) {
+        const form = sheet.querySelector('#sheet-form');
+        if (typeof opts.onMount === 'function') opts.onMount(form, sheet);
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const btn = form.querySelector('button[type="submit"]');
+          if (btn) btn.disabled = true;
+          Promise.resolve()
+            .then(() => opts.onSubmit(new FormData(form), form))
+            .then((ok) => { if (ok !== false) closeOverlay(); })
+            .catch((err) => {
+              console.error(err);
+              toast('저장하지 못했어요: ' + ((err && err.message) ? err.message : '알 수 없는 오류'), 'error');
+            })
+            .then(() => { if (btn && document.body.contains(btn)) btn.disabled = false; });
+        });
+      }
+    });
+  }
+
+  function emptyState(emoji, title, desc, btnHTML) {
+    return '<div class="empty">' +
+      '<div class="empty-emoji" aria-hidden="true">' + emoji + '</div>' +
+      '<div class="empty-title">' + esc(title) + '</div>' +
+      (desc ? '<div class="empty-desc">' + esc(desc) + '</div>' : '') +
+      (btnHTML || '') +
+    '</div>';
+  }
+
+  /* ===================================================================
+     7-B. 알림 엔진 (NOTIFY) — ‘따다~’ 알림음 · 앱 내 배너 · 웹 푸시 기반
+     -------------------------------------------------------------------
+     · 소리 ①: 가족 목소리 MP3  ./sounds/lucky-annyeong.mp3 / lucky-annyeonghaseyo.mp3
+     · 소리 ②: 합성 ‘따다~’ 차임 (Web Audio) — ‘기본 차임’ 선택 시 또는 파일이 없거나
+               재생이 막혔을 때 대체
+     · ⚙️ 설정: 알림음 켜기/끄기 · 알림음 선택 · 알림 대상(채팅·공지/할 일/투표) · 테스트
+     · 앱 내 배너(#notify-root) + 서비스 워커(sw.js) 등록 + 웹 푸시 권한/구독 기반
+     =================================================================== */
+  const NOTIFY_SOUNDS = {
+    'lucky-annyeong': { label: '럭키 안녕', file: 'lucky-annyeong.mp3', src: './sounds/lucky-annyeong.mp3' },
+    'lucky-annyeonghaseyo': { label: '럭키 안녕하세요', file: 'lucky-annyeonghaseyo.mp3', src: './sounds/lucky-annyeonghaseyo.mp3' },
+    'chime': { label: '기본 차임', file: '', src: '' }
+  };
+  const NOTIFY_DEFAULT_SOUND = 'lucky-annyeong';
+  const NOTIFY_SW_URL = './sw.js';
+  const NOTIFY_VAPID_KEY = String(CFG.VAPID_PUBLIC_KEY || '').trim();
+
+  /* 내가 방금 넣은 항목이 실시간으로 ‘메아리’처럼 돌아올 때는 알림을 건너뛰려고 표시해 둬요 */
+  const ownEcho = new Map();
+  function markOwnEcho(table, id) {
+    if (!id) return;
+    if (table !== 'messages' && table !== 'chores' && table !== 'restaurant_polls') return;
+    ownEcho.set(table + ':' + id, nowMs() + 12000);
+  }
+  function consumeOwnEcho(table, id) {
+    const k = table + ':' + id;
+    const exp = ownEcho.get(k);
+    if (!exp) return false;
+    ownEcho.delete(k);
+    return exp > nowMs();
+  }
+
+  const NOTIFY = (function () {
+    let audioCtx = null;
+    let unlocked = false;
+    let warmToken = 0;
+    let swHooked = false;
+    let pushReg = null;
+    let pushSub = null;
+    let permGranted = false;              // requestPermission()이 ‘granted’를 돌려준 경우 기억
+    let swState = 'off';                  // 'off' | 'registering' | 'ready' | 'error'
+    const audioEls = {};                  // key → HTMLAudioElement
+    const soundAvail = { 'lucky-annyeong': 'unknown', 'lucky-annyeonghaseyo': 'unknown' };
+
+    function refreshSettingsIfOpen() {
+      if (!ui.settingsOpen) return;
+      try { renderSettings(); } catch (e) { /* ignore */ }
+    }
+
+    function soundChoiceKey() {
+      const c = settings.notifySoundChoice;
+      return NOTIFY_SOUNDS[c] ? c : NOTIFY_DEFAULT_SOUND;
+    }
+
+    function pushOriginOK() {
+      const h = location.hostname;
+      return location.protocol === 'https:' || h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+    }
+
+    /* ---------- 소리 ①: 가족 목소리 MP3 ---------- */
+    function getAudioEl(key) {
+      if (audioEls[key]) return audioEls[key];
+      const info = NOTIFY_SOUNDS[key];
+      if (!info || !info.src) return null;
+      try {
+        const el = new Audio(info.src);
+        el.preload = 'auto';
+        el.addEventListener('error', () => {
+          if (soundAvail[key] !== 'missing') { soundAvail[key] = 'missing'; refreshSettingsIfOpen(); }
+        });
+        audioEls[key] = el;
+        return el;
+      } catch (e) { return null; }
+    }
+
+    function probeSounds() {
+      if (typeof fetch !== 'function' || location.protocol === 'file:') return;
+      Object.keys(NOTIFY_SOUNDS).forEach((key) => {
+        const info = NOTIFY_SOUNDS[key];
+        if (!info.src) return;
+        try {
+          fetch(info.src, { method: 'HEAD', cache: 'no-store' })
+            .then((res) => {
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              soundAvail[key] = (res.ok && ct.indexOf('text/html') < 0) ? 'ready' : 'missing';
+              refreshSettingsIfOpen();
+            })
+            .catch(() => { soundAvail[key] = 'missing'; refreshSettingsIfOpen(); });
+        } catch (e) { soundAvail[key] = 'missing'; }
+      });
+    }
+
+    /* ---------- 소리 ②: 합성 ‘따다~’ 차임 (Web Audio) ---------- */
+    function ensureCtx() {
+      if (audioCtx) return audioCtx;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+      } catch (e) { audioCtx = null; }
+      return audioCtx;
+    }
+
+    function chimeNote(ctx, freq, t0, dur, vol) {
+      const osc = ctx.createOscillator();
+      const sub = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const subGain = ctx.createGain();
+      osc.type = 'sine';
+      sub.type = 'triangle';
+      /* 시작을 살짝 낮게 잡았다가 미끄러지듯 올라가며 ‘따~’ 하고 맑게 울려요 */
+      osc.frequency.setValueAtTime(freq * 0.93, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq, t0 + 0.05);
+      sub.frequency.setValueAtTime(freq * 0.93, t0);
+      sub.frequency.exponentialRampToValueAtTime(freq, t0 + 0.05);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      subGain.gain.value = 0.32;
+      osc.connect(gain);
+      sub.connect(subGain);
+      subGain.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0); sub.start(t0);
+      osc.stop(t0 + dur + 0.03); sub.stop(t0 + dur + 0.03);
+    }
+
+    function playSynth() {
+      const ctx = ensureCtx();
+      if (!ctx) return false;
+      try {
+        if (ctx.state === 'suspended') {
+          const r = ctx.resume();
+          if (r && typeof r.catch === 'function') r.catch(() => {});
+        }
+        const t0 = ctx.currentTime + 0.02;
+        chimeNote(ctx, 1318.51, t0, 0.12, 0.18);          /* 따 (미6) */
+        chimeNote(ctx, 1567.98, t0 + 0.14, 0.30, 0.15);   /* 다~ (솔6) */
+        return true;
+      } catch (e) { return false; }
+    }
+
+    /* ---------- 재생 · 자동재생 잠금 해제 ---------- */
+    function warmEl(key) {
+      if (!key || key === 'chime') return;
+      const info = NOTIFY_SOUNDS[key];
+      if (!info || !info.src || soundAvail[key] === 'missing') return;
+      const el = getAudioEl(key);
+      if (!el) return;
+      try {
+        const prev = el.volume;
+        el.volume = 0;
+        const token = ++warmToken;
+        const restore = () => {
+          if (token !== warmToken) return;
+          try { el.pause(); el.currentTime = 0; el.volume = prev; } catch (e) { /* ignore */ }
+        };
+        const p = el.play();
+        if (p && typeof p.then === 'function') p.then(restore).catch(() => { try { el.volume = prev; } catch (e) { /* ignore */ } });
+        else restore();
+      } catch (e) { /* ignore */ }
+    }
+
+    function unlock() {
+      if (unlocked) return;
+      unlocked = true;
+      try {
+        const ctx = ensureCtx();
+        if (ctx && ctx.state === 'suspended') {
+          const r = ctx.resume();
+          if (r && typeof r.catch === 'function') r.catch(() => {});
+        }
+      } catch (e) { /* ignore */ }
+      warmEl(soundChoiceKey());
+    }
+
+    function play(force, choiceOverride) {
+      if (!force && settings.notifySound === false) return false;
+      const key = choiceOverride || soundChoiceKey();
+      if (key === 'chime' || soundAvail[key] === 'missing') return playSynth();
+      const el = getAudioEl(key);
+      if (!el) return playSynth();
+      try {
+        warmToken++;                   // 진행 중이던 무음 워밍은 여기서 무효
+        el.volume = 1;
+        el.currentTime = 0;
+        const p = el.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            const name = err && err.name;
+            // 파일이 없거나 깨졌을 때만 ‘없음’으로 표시 (자동재생 차단·빠른 재시도 중단은 아님)
+            if (name !== 'NotAllowedError' && name !== 'AbortError') {
+              soundAvail[key] = 'missing';
+              refreshSettingsIfOpen();
+            }
+            playSynth();                 // 어떤 이유로든 MP3가 안 되면 기본 차임으로 대체
+          });
+        }
+        return true;
+      } catch (e) { return playSynth(); }
+    }
+
+    /* ---------- 앱 내 알림 배너 ---------- */
+    function banner(opts) {
+      const root = document.getElementById('notify-root');
+      if (!root) return null;
+      const o = opts || {};
+      const el = document.createElement('div');
+      el.className = 'notify-banner' + (o.className ? ' ' + o.className : '');
+      el.setAttribute('role', 'status');
+      el.innerHTML =
+        '<span class="notify-emoji" aria-hidden="true">' + esc(o.emoji || '🔔') + '</span>' +
+        '<span class="notify-text">' +
+          '<strong class="notify-title">' + esc(o.title || '알림') + '</strong>' +
+          (o.body ? '<span class="notify-body">' + esc(o.body) + '</span>' : '') +
+        '</span>' +
+        '<button type="button" class="notify-x" aria-label="알림 닫기">✕</button>';
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        el.classList.add('out');
+        setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 260);
+      };
+      el.querySelector('.notify-x').addEventListener('click', (e) => { e.stopPropagation(); close(); });
+      el.addEventListener('click', () => {
+        try { if (typeof o.onClick === 'function') o.onClick(); } catch (e) { /* ignore */ }
+        close();
+      });
+      root.appendChild(el);
+      while (root.children.length > 3) root.removeChild(root.firstChild);
+      setTimeout(close, o.duration || 4200);
+      return el;
+    }
+
+    function notify(opts) {
+      const o = opts || {};
+      if (!o.force) {
+        if (o.kind === 'chat' && settings.notifyChat === false) return false;
+        if (o.kind === 'chore' && settings.notifyChore === false) return false;
+        if (o.kind === 'poll' && settings.notifyPoll === false) return false;
+      }
+      if (settings.notifySound !== false) play();
+      banner(o);
+      return true;
+    }
+
+    function test() {
+      const key = soundChoiceKey();
+      const label = NOTIFY_SOUNDS[key].label;
+      play(true);
+      const ready = key === 'chime' ? true : soundAvail[key] !== 'missing';
+      banner({
+        emoji: '🔔',
+        title: '알림음 테스트 · ' + label,
+        body: !ready ? '음성 파일이 없어 기본 차임(따다~)으로 대신 울려요'
+          : (key === 'chime' ? '기본 차임(따다~)으로 울려요' : '“' + label + '” 목소리 알림음으로 울려요 🎤'),
+        duration: 3600
+      });
+      return key;
+    }
+
+    /* ---------- 웹 푸시 기반 (서비스 워커 · 권한 · 구독) ---------- */
+    function pushStatus() {
+      if (!pushOriginOK() || !('Notification' in window) || !('serviceWorker' in navigator)) {
+        const detail = !pushOriginOK()
+          ? '지금 주소(' + location.protocol + ')에서는 웹 푸시를 켤 수 없어요. Cloudflare Pages 같은 HTTPS 주소에서 열면 켜져요.'
+          : '이 브라우저는 웹 푸시를 지원하지 않아요. 안드로이드 Chrome 또는 PC Chrome을 써 주세요.';
+        return { key: 'unavailable', label: 'HTTPS 배포 후 사용 가능', detail: detail };
+      }
+      const perm = (Notification.permission === 'granted' || permGranted) ? 'granted' : Notification.permission;
+      if (perm === 'granted') {
+        return { key: 'granted', label: '허용됨', detail: (pushSub ? '푸시 구독도 준비됐어요. ' : '') + '이 기기에서 알림을 받을 수 있어요.' };
+      }
+      if (perm === 'denied') {
+        return { key: 'denied', label: '차단됨', detail: '브라우저 주소창 옆 사이트 설정에서 알림을 ‘허용’으로 바꾼 뒤 새로고침해 주세요.' };
+      }
+      return { key: 'default', label: '아직 안 켬', detail: '아래 버튼을 누르면 알림 권한을 물어봐요.' };
+    }
+
+    function urlBase64ToUint8Array(base64String) {
+      const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const raw = atob(base64);
+      const arr = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+      return arr;
+    }
+
+    async function registerSW() {
+      if (!pushOriginOK() || !('serviceWorker' in navigator)) return null;
+      if (pushReg) return pushReg;
+      try {
+        swState = 'registering';
+        const reg = await navigator.serviceWorker.register(NOTIFY_SW_URL, { scope: './' });
+        pushReg = reg;
+        swState = 'ready';
+        if (!swHooked) {
+          swHooked = true;
+          navigator.serviceWorker.addEventListener('message', (ev) => {
+            const d = ev.data || {};
+            if (d.type === 'NOTIFICATION_CLICK') {
+              const tab = { chat: 'chat', chore: 'chores', poll: 'polls' }[d.kind];
+              if (tab) switchTab(tab);
+            }
+          });
+        }
+        return reg;
+      } catch (err) {
+        swState = 'error';
+        console.warn('서비스 워커를 등록하지 못했어요:', err);
+        return null;
+      }
+    }
+
+    async function showLocalTestNotification(reg) {
+      const title = '🏡 우리 가족 허브';
+      const options = {
+        body: '따다~ 알림이 잘 도착해요! 🔔',
+        icon: './icons/icon-192.png',
+        badge: './icons/badge-72.png',
+        tag: 'family-hub-test',
+        data: { url: './index.html', kind: 'notice' }
+      };
+      try {
+        let r = reg;
+        if (!r) r = await registerSW();
+        if (r) {
+          try { await Promise.race([navigator.serviceWorker.ready, wait(1500)]); } catch (e) { /* ignore */ }
+          await r.showNotification(title, options);
+          return true;
+        }
+      } catch (e) { /* 아래 new Notification로 한 번 더 시도 */ }
+      try { new Notification(title, options); return true; } catch (e) { return false; }
+    }
+
+    async function enablePush() {
+      const st = pushStatus();
+      if (st.key === 'unavailable') {
+        toast('📲 휴대폰 알림은 HTTPS로 배포한 뒤에 켤 수 있어요.', 'long');
+        refreshSettingsIfOpen();
+        return;
+      }
+      // 이미 차단된 상태라면 브라우저가 따로 묻지 않고 곧바로 ‘denied’를 돌려줘요 → 아래에서 안내해요
+      let perm = Notification.permission;
+      if (perm !== 'granted') {
+        try { perm = await Notification.requestPermission(); } catch (e) { perm = Notification.permission; }
+      }
+      if (perm !== 'granted') {
+        toast(Notification.permission === 'denied'
+          ? '알림이 차단돼 있어요. 주소창 옆 사이트 설정에서 알림을 ‘허용’으로 바꿔 주세요.'
+          : '알림 권한이 허용되지 않았어요. 나중에 다시 시도할 수 있어요.', 'long');
+        refreshSettingsIfOpen();
+        return;
+      }
+      permGranted = true;
+      const reg = await registerSW();
+      let subMsg = '';
+      if (NOTIFY_VAPID_KEY && reg && reg.pushManager) {
+        try {
+          const existing = await reg.pushManager.getSubscription();
+          pushSub = existing || await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(NOTIFY_VAPID_KEY)
+          });
+          subMsg = ' 푸시 구독도 준비됐어요.';
+        } catch (e) { console.warn('웹 푸시 구독을 준비하지 못했어요:', e); }
+      }
+      const shown = await showLocalTestNotification(reg);
+      refreshSettingsIfOpen();
+      toast(shown ? ('📲 휴대폰 알림이 허용됐어요! 테스트 알림을 보냈어요.' + subMsg)
+        : '📲 알림은 허용됐지만 이 브라우저에서는 테스트 알림이 보이지 않았어요.', shown ? 'success' : 'long');
+    }
+
+    function init() {
+      probeSounds();
+      registerSW().then(() => refreshSettingsIfOpen()).catch(() => {});
+    }
+
+    function stateInfo() {
+      const key = soundChoiceKey();
+      return {
+        sound: settings.notifySound !== false,
+        chat: settings.notifyChat !== false,
+        chore: settings.notifyChore !== false,
+        poll: settings.notifyPoll !== false,
+        soundChoice: key,
+        soundLabel: NOTIFY_SOUNDS[key].label,
+        soundAvail: Object.assign({}, soundAvail),
+        optionReady: key === 'chime' ? true : soundAvail[key] !== 'missing',
+        push: pushStatus(),
+        swState: swState,
+        vapidKey: !!NOTIFY_VAPID_KEY
+      };
+    }
+
+    return {
+      init: init, unlock: unlock, warm: warmEl, play: play, notify: notify, banner: banner, test: test,
+      enablePush: enablePush, pushStatus: pushStatus, registerSW: registerSW, probeSounds: probeSounds,
+      state: stateInfo, refreshSettingsIfOpen: refreshSettingsIfOpen
+    };
+  })();
+
+  /* ---------- 누가 알림을 보내왔을 때 (다른 가족의 새 글·할 일·투표) ---------- */
+  function notifyIncomingMessage(msg) {
+    if (!msg) return;
+    const myId = settings.currentMemberId;
+    if (myId && msg.author_id === myId) return;                 // 내가 보낸 글은 알림 X
+    const author = state.family_members.find((m) => m.id === msg.author_id);
+    const name = author ? author.name : '가족';
+    const emoji = author && author.emoji ? author.emoji : '💬';
+    NOTIFY.notify({
+      kind: 'chat',
+      emoji: msg.pinned ? '📌' : emoji,
+      title: msg.pinned ? ('📌 공지 · ' + name) : ('💬 ' + name),
+      body: String(msg.text || '').replace(/\s+/g, ' ').slice(0, 90),
+      onClick: () => switchTab('chat')
+    });
+  }
+
+  function notifyIncomingChore(c, prev) {
+    if (!c) return;
+    const myId = settings.currentMemberId;
+    if (!myId || c.assignee_id !== myId) return;                // 내가 담당자인 할 일만
+    if (prev && prev.assignee_id === myId) return;              // 이미 내 할 일이던 것(수정)은 X
+    if (c.done) return;
+    NOTIFY.notify({
+      kind: 'chore',
+      emoji: '✅',
+      title: '✅ 새 할 일이 나에게 왔어요',
+      body: String(c.title || '') + (c.due_date ? ' · ' + fmtDateShort(c.due_date) : ''),
+      onClick: () => switchTab('chores')
+    });
+  }
+
+  function notifyIncomingPoll(p) {
+    if (!p) return;
+    if (p.status && p.status !== 'open') return;
+    NOTIFY.notify({
+      kind: 'poll',
+      emoji: '🍽️',
+      title: '🍽️ 새 식당 투표가 열렸어요',
+      body: String(p.title || ''),
+      onClick: () => switchTab('polls')
+    });
+  }
+
+  /* 실시간(Realtime) 변경 한 건이 알림 대상인지 판단해요 */
+  function handleRealtimeNotify(table, eventType, row, prev) {
+    if (!row) return;
+    if (table === 'messages') {
+      if (eventType === 'INSERT') notifyIncomingMessage(row);
+      else if (eventType === 'UPDATE' && row.pinned && (!prev || !prev.pinned)) notifyIncomingMessage(row);
+    } else if (table === 'chores') {
+      notifyIncomingChore(row, eventType === 'UPDATE' ? prev : null);
+    } else if (table === 'restaurant_polls') {
+      if (eventType === 'INSERT') notifyIncomingPoll(row);
+    }
+  }
+
+  /* 로컬 체험 모드: 같은 브라우저의 ‘다른 탭’이 데이터를 바꾼 것을 감지해 똑같이 알려 줘요 */
+  function notifyLocalDiff(prev) {
+    const prevMsgs = new Set((prev.messages || []).map((m) => m.id));
+    (state.messages || []).forEach((m) => { if (!prevMsgs.has(m.id)) notifyIncomingMessage(m); });
+
+    const prevChores = new Map((prev.chores || []).map((c) => [c.id, c]));
+    (state.chores || []).forEach((c) => {
+      const p = prevChores.get(c.id);
+      if (!p) notifyIncomingChore(c, null);
+      else if (p.assignee_id !== c.assignee_id) notifyIncomingChore(c, p);
+    });
+
+    const prevPolls = new Set((prev.restaurant_polls || []).map((p) => p.id));
+    (state.restaurant_polls || []).forEach((p) => { if (!prevPolls.has(p.id)) notifyIncomingPoll(p); });
+  }
+
+  /* ===================================================================
+     8. 렌더링 — 헤더 · 탭
+     =================================================================== */
+  function renderHeader() {
+    if (dom.headerDate) dom.headerDate.textContent = fmtKoreanDate(todayStr());
+    const m = getCurrentMember();
+    if (m) {
+      dom.headerAvatar.textContent = m.emoji;
+      dom.headerAvatar.style.background = hexToRgba(m.color, 0.18);
+      dom.headerAvatar.style.borderColor = hexToRgba(m.color, 0.5);
+      dom.headerUserName.textContent = m.name;
+    } else {
+      dom.headerAvatar.textContent = '🙂';
+      dom.headerAvatar.style.background = '#F3E6DC';
+      dom.headerAvatar.style.borderColor = 'transparent';
+      dom.headerUserName.textContent = '누구?';
+    }
+  }
+
+  function buildTabs() {
+    const html = TABS.map(t =>
+      '<button type="button" class="tab-btn" data-tab="' + t.id + '" aria-label="' + escAttr(t.label) + ' 탭">' +
+        '<span class="tab-emoji" aria-hidden="true">' + t.emoji + '</span>' +
+        '<span class="tab-label">' + esc(t.label) + '</span>' +
+      '</button>').join('');
+    dom.desktopTabs.innerHTML = html;
+    dom.mobileTabs.innerHTML = html;
+    $$('.tabbar').forEach(nav => {
+      nav.addEventListener('click', (e) => {
+        const b = e.target.closest('.tab-btn');
+        if (b && b.dataset.tab) switchTab(b.dataset.tab);
+      });
+    });
+  }
+
+  function renderTabs() {
+    $$('.tabbar .tab-btn').forEach(btn => {
+      const active = !ui.settingsOpen && btn.dataset.tab === ui.tab;
+      btn.classList.toggle('active', active);
+      if (active) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
+    });
+    if (dom.btnSettings) {
+      dom.btnSettings.classList.toggle('active', !!ui.settingsOpen);
+      dom.btnSettings.setAttribute('aria-expanded', ui.settingsOpen ? 'true' : 'false');
+    }
+  }
+
+  function ensureActiveTabVisible() {
+    if (!dom.mobileTabs) return;
+    const active = dom.mobileTabs.querySelector('.tab-btn.active');
+    if (active && typeof active.scrollIntoView === 'function') {
+      try { active.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function showView(name) {
+    $$('.view').forEach(v => v.classList.toggle('active', v.dataset.view === name));
+  }
+
+  function switchTab(id) {
+    if (!TABS.some(t => t.id === id)) return;
+    ui.settingsOpen = false;
+    ui.tab = id;
+    settings.lastTab = id;
+    saveSettings();
+    showView(id);
+    renderAll();
+    ensureActiveTabVisible();
+    if (id === 'chat') requestAnimationFrame(scrollChatToBottom);
+    if (id === 'ai') requestAnimationFrame(scrollAIMessages);
+  }
+
+  function openSettings() {
+    ui.settingsOpen = true;
+    showView('settings');
+    renderAll();
+    const v = document.getElementById('view-settings');
+    if (v) v.scrollTop = 0;
+  }
+  function closeSettings() {
+    ui.settingsOpen = false;
+    showView(ui.tab);
+    renderAll();
+    ensureActiveTabVisible();
+  }
+  function toggleSettings() { if (ui.settingsOpen) closeSettings(); else openSettings(); }
+
+  function updateChatPlaceholder() {
+    if (!dom.chatInput) return;
+    const m = getCurrentMember();
+    dom.chatInput.placeholder = m ? (m.name + ' — 가족에게 메시지 남기기…') : '가족에게 메시지 남기기…';
+  }
+
+  let renderScheduled = false;
+  function scheduleRender() {
+    if (renderScheduled) return;
+    renderScheduled = true;
+    requestAnimationFrame(() => {
+      renderScheduled = false;
+      try { renderAll(); } catch (e) { console.error(e); }
+    });
+  }
+
+  function renderAll() {
+    if (!dom.app) return;
+    renderHeader();
+    renderTabs();
+    renderChat();
+    renderCalendar();
+    renderPolls();
+    renderChores();
+    renderGames();
+    renderYoutube();
+    renderStudy();
+    renderAI();
+    renderSettings();
+    if (dom.welcomeOverlay && dom.welcomeOverlay.classList.contains('open')) renderWelcomeMembers();
+    updateChatPlaceholder();
+  }
+
+  /* ===================================================================
+     9. 렌더링 — 채팅
+     =================================================================== */
+  function renderChat() {
+    const pinned = state.messages.filter(m => m.pinned).slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    if (pinned.length) {
+      dom.pinnedBar.hidden = false;
+      dom.pinnedBar.innerHTML = '<div class="pinned-head">📌 우리 집 공지</div><div class="pinned-list">' +
+        pinned.map(m => {
+          const a = memberOf(m.author_id);
+          return '<div class="pinned-item" style="--mc:' + escAttr(a.color) + '">' +
+            '<span class="avatar xs" style="background:' + hexToRgba(a.color, 0.18) + '">' + esc(a.emoji) + '</span>' +
+            '<div class="pin-body"><span class="pin-author">' + esc(a.name) + '</span><span class="pin-text">' + esc(m.text) + '</span></div>' +
+            '<button type="button" class="pin-remove" data-action="unpin" data-id="' + escAttr(m.id) + '" aria-label="공지 해제" title="공지 해제">✕</button>' +
+          '</div>';
+        }).join('') + '</div>';
+    } else {
+      dom.pinnedBar.hidden = true;
+      dom.pinnedBar.innerHTML = '';
+    }
+
+    const list = state.messages.slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    const el = dom.chatList;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+    if (!list.length) {
+      el.innerHTML = '<div class="chat-empty">' + emptyState('💬', '아직 메시지가 없어요', '첫 메시지를 남겨 가족 대화를 시작해 보세요!') + '</div>';
+      return;
+    }
+    const myId = settings.currentMemberId;
+    let html = '';
+    let lastDate = null;
+    list.forEach(m => {
+      const dObj = new Date(m.created_at);
+      const dateKey = isNaN(dObj.getTime()) ? '' : toDateStr(dObj);
+      if (dateKey && dateKey !== lastDate) {
+        let label;
+        if (dateKey === todayStr()) label = '오늘 · ' + fmtKoreanDate(dateKey);
+        else if (dateKey === addDaysStr(todayStr(), -1)) label = '어제 · ' + fmtKoreanDate(dateKey);
+        else label = fmtKoreanDate(dateKey, true);
+        html += '<div class="date-divider"><span>' + esc(label) + '</span></div>';
+        lastDate = dateKey;
+      }
+      const a = memberOf(m.author_id);
+      const mine = !!myId && m.author_id === myId;
+      html += '<div class="msg-row' + (mine ? ' mine' : '') + '" data-id="' + escAttr(m.id) + '">' +
+        (mine ? '' : '<div class="avatar msg-avatar" style="background:' + hexToRgba(a.color, 0.2) + '" title="' + escAttr(a.name) + '">' + esc(a.emoji) + '</div>') +
+        '<div class="msg-main">' +
+          (mine ? '' : '<div class="msg-author" style="color:' + darken(a.color, 0.3) + '">' + esc(a.name) + '</div>') +
+          '<div class="msg-line">' +
+            (mine ? '<span class="msg-time">' + esc(fmtTimeHM(m.created_at)) + '</span>' : '') +
+            '<div class="bubble ' + (mine ? 'bubble-mine' : 'bubble-other') + '">' + (m.pinned ? '<span class="bubble-pin" aria-label="공지">📌</span>' : '') + esc(m.text) + '</div>' +
+            (mine ? '' : '<span class="msg-time">' + esc(fmtTimeHM(m.created_at)) + '</span>') +
+            '<button type="button" class="msg-more" data-action="msg-menu" data-id="' + escAttr(m.id) + '" aria-label="메시지 메뉴" title="메뉴">⋯</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    });
+    el.innerHTML = html;
+    if (nearBottom || forceChatScroll) {
+      forceChatScroll = false;
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function scrollChatToBottom() {
+    if (!dom.chatList) return;
+    dom.chatList.scrollTop = dom.chatList.scrollHeight;
+  }
+
+  function autoGrow(el, maxH) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, maxH || 120) + 'px';
+  }
+
+  async function sendMessage() {
+    const text = (dom.chatInput.value || '').trim();
+    if (!text) return;
+    if (!getCurrentMember()) { openMemberPicker(); return; }
+    dom.chatInput.value = '';
+    autoGrow(dom.chatInput, 120);
+    forceChatScroll = true;
+    try {
+      await adapter.insert('messages', { author_id: settings.currentMemberId, text: text.slice(0, 1000), pinned: false, created_at: nowISO() });
+      renderAll();
+    } catch (err) {
+      dom.chatInput.value = text;
+      handleAsyncError(err);
+    }
+  }
+
+  function openMessageMenu(id) {
+    const m = state.messages.find(x => x.id === id);
+    if (!m) return;
+    uiActions('메시지', [
+      { emoji: m.pinned ? '📍' : '📌', label: m.pinned ? '공지에서 해제' : '공지로 고정', onSelect: () => togglePinMessage(id) },
+      { emoji: '🗑️', label: '메시지 삭제', danger: true, onSelect: () => deleteMessage(id) }
+    ]);
+  }
+  async function togglePinMessage(id) {
+    const m = state.messages.find(x => x.id === id);
+    if (!m) return;
+    await adapter.update('messages', id, { pinned: !m.pinned });
+    renderAll();
+    toast(m.pinned ? '📌 공지에서 해제했어요.' : '📌 공지로 고정했어요!', 'success');
+  }
+  async function deleteMessage(id) {
+    const ok = await uiConfirm({ title: '메시지 삭제', message: '이 메시지를 삭제할까요?\n삭제하면 되돌릴 수 없어요.', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('messages', id);
+    renderAll();
+    toast('메시지를 삭제했어요.');
+  }
+
+  /* ===================================================================
+     10. 렌더링 — 일정 (캘린더)
+     =================================================================== */
+  function eventsOnDate(ds) {
+    return state.events.filter(e => e.date === ds).slice().sort((a, b) => {
+      const ta = a.time || '', tb = b.time || '';
+      if (ta === tb) return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      return ta.localeCompare(tb);
+    });
+  }
+
+  function renderCalendar() {
+    if (!ui.calMonth) ui.calMonth = new Date();
+    const y = ui.calMonth.getFullYear(), m = ui.calMonth.getMonth();
+    dom.calTitle.textContent = y + '년 ' + (m + 1) + '월';
+    const first = new Date(y, m, 1);
+    const startDow = first.getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const cells = [];
+    for (let i = 0; i < startDow; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(y, m, d));
+    while (cells.length % 7 !== 0) cells.push(null);
+
+    const t = todayStr();
+    dom.calGrid.innerHTML = cells.map(d => {
+      if (!d) return '<div class="cal-cell blank" aria-hidden="true"></div>';
+      const ds = toDateStr(d);
+      const evs = eventsOnDate(ds);
+      const isToday = ds === t, isSel = ds === ui.selectedDate;
+      const dots = evs.slice(0, 4).map(e => '<span class="cal-dot" style="background:' + memberOf(e.author_id).color + '"></span>').join('');
+      const titles = evs.slice(0, 2).map(e => {
+        const a = memberOf(e.author_id);
+        return '<span class="cal-ev" style="background:' + hexToRgba(a.color, 0.16) + ';color:' + darken(a.color, 0.3) + '">' + esc(e.title) + '</span>';
+      }).join('');
+      return '<button type="button" class="cal-cell' + (isToday ? ' today' : '') + (isSel ? ' selected' : '') + (evs.length ? ' has-ev' : '') + '" data-action="select-date" data-date="' + ds + '" aria-label="' + escAttr(fmtKoreanDate(ds) + (evs.length ? ', 일정 ' + evs.length + '개' : '')) + '"' + (isSel ? ' aria-pressed="true"' : '') + '>' +
+        '<span class="cal-num">' + d.getDate() + '</span>' +
+        '<span class="cal-dots">' + dots + '</span>' +
+        '<span class="cal-evs">' + titles + (evs.length > 2 ? '<span class="cal-more">+' + (evs.length - 2) + '</span>' : '') + '</span>' +
+      '</button>';
+    }).join('');
+
+    const sel = ui.selectedDate || t;
+    dom.agendaTitle.textContent = fmtKoreanDate(sel) + (sel === t ? ' · 오늘' : sel === addDaysStr(t, 1) ? ' · 내일' : sel === addDaysStr(t, -1) ? ' · 어제' : '');
+    const selEvents = eventsOnDate(sel);
+    dom.agendaList.innerHTML = selEvents.length
+      ? selEvents.map(eventCardHTML).join('')
+      : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">🌤️</div><div class="empty-title">이 날은 아직 일정이 없어요</div><div class="empty-desc">‘＋ 일정’으로 첫 일정을 추가해 보세요.</div></div>';
+
+    const upcoming = state.events
+      .filter(e => e.date >= t)
+      .slice()
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.time || '').localeCompare(String(b.time || '')))
+      .slice(0, 5);
+    dom.upcomingList.innerHTML = upcoming.length
+      ? upcoming.map(e => {
+          const d = fromDateStr(e.date);
+          const a = memberOf(e.author_id);
+          const sub = relativeDayLabel(e.date) + (e.time ? ' · ' + fmtTime12(e.time) : '');
+          return '<button type="button" class="up-row" data-action="goto-date" data-date="' + e.date + '">' +
+            '<span class="up-date"><strong>' + d.getDate() + '</strong><span>' + WEEKDAYS[d.getDay()] + '</span></span>' +
+            '<span class="up-main"><span class="up-title">' + esc(e.title) + '</span><span class="up-sub">' + esc(sub) + '</span></span>' +
+            '<span class="up-emoji" style="background:' + hexToRgba(a.color, 0.18) + '" title="' + escAttr(a.name) + '">' + esc(a.emoji) + '</span>' +
+          '</button>';
+        }).join('')
+      : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">🍃</div><div class="empty-desc">다가오는 일정이 없어요.</div></div>';
+  }
+
+  function eventCardHTML(e) {
+    const a = memberOf(e.author_id);
+    const tp = fmtTimeParts(e.time);
+    return '<div class="event-card" style="border-left-color:' + escAttr(a.color) + '">' +
+      '<div class="event-time">' + (e.time ? '<span>' + tp.ampm + '</span><strong>' + tp.hhmm + '</strong>' : '<strong>종일</strong>') + '</div>' +
+      '<div class="event-main">' +
+        '<div class="event-title">' + esc(e.title) + '</div>' +
+        (e.memo ? '<div class="event-memo">' + esc(e.memo) + '</div>' : '') +
+        '<div class="event-meta"><span class="chip-author" style="background:' + hexToRgba(a.color, 0.15) + ';color:' + darken(a.color, 0.28) + '">' + esc(a.emoji) + ' ' + esc(a.name) + '</span></div>' +
+      '</div>' +
+      '<div class="event-actions">' +
+        '<button type="button" class="mini-btn" data-action="edit-event" data-id="' + escAttr(e.id) + '" aria-label="일정 수정">✏️</button>' +
+        '<button type="button" class="mini-btn" data-action="delete-event" data-id="' + escAttr(e.id) + '" aria-label="일정 삭제">🗑️</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function shiftCalMonth(delta) {
+    const y = ui.calMonth.getFullYear(), m = ui.calMonth.getMonth() + delta;
+    const nm = new Date(y, m, 1);
+    ui.calMonth = nm;
+    const td = fromDateStr(todayStr());
+    if (td.getFullYear() === nm.getFullYear() && td.getMonth() === nm.getMonth()) ui.selectedDate = todayStr();
+    else ui.selectedDate = toDateStr(nm);
+    renderAll();
+  }
+
+  function openEventModal(ev) {
+    const isEdit = !!ev;
+    const cur = getCurrentMember();
+    const e = ev || { title: '', date: ui.selectedDate || todayStr(), time: '', memo: '', author_id: cur ? cur.id : '' };
+    const memberChips = memberChipOptionsHTML('author_id', e.author_id, false);
+    openFormModal({
+      title: isEdit ? '✏️ 일정 수정' : '📅 새 일정 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<label class="field"><span class="field-label">일정 이름</span><input class="input" name="title" type="text" maxlength="60" required placeholder="예: 셋째 유치원 발표회" value="' + escAttr(e.title) + '"></label>' +
+        '<div class="input-row">' +
+          '<label class="field"><span class="field-label">날짜</span><input class="input" name="date" type="date" required value="' + escAttr(e.date) + '"></label>' +
+          '<label class="field"><span class="field-label">시간 (선택)</span><input class="input" name="time" type="time" value="' + escAttr(e.time || '') + '"></label>' +
+        '</div>' +
+        '<label class="field"><span class="field-label">메모 (선택)</span><textarea class="input" name="memo" maxlength="200" rows="2" placeholder="준비물, 장소, 픽업 등">' + esc(e.memo || '') + '</textarea></label>' +
+        '<div class="field"><span class="field-label">작성자</span><div class="chip-options">' + memberChips + '</div></div>',
+      onSubmit: async (fd) => {
+        const title = String(fd.get('title') || '').trim();
+        const date = String(fd.get('date') || '').trim();
+        if (!title) { toast('일정 이름을 입력해 주세요.'); return false; }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('날짜를 골라 주세요.'); return false; }
+        const row = {
+          title: title.slice(0, 60), date: date,
+          time: String(fd.get('time') || '').trim().slice(0, 5),
+          memo: String(fd.get('memo') || '').trim().slice(0, 200),
+          author_id: String(fd.get('author_id') || '') || null
+        };
+        if (isEdit) await adapter.update('events', e.id, row);
+        else await adapter.insert('events', Object.assign({ created_at: nowISO() }, row));
+        const dObj = fromDateStr(date);
+        ui.selectedDate = date;
+        ui.calMonth = new Date(dObj.getFullYear(), dObj.getMonth(), 1);
+        renderAll();
+        toast(isEdit ? '일정을 수정했어요.' : '일정을 추가했어요! 📅', 'success');
+      }
+    });
+  }
+
+  async function deleteEvent(id) {
+    const ok = await uiConfirm({ title: '일정 삭제', message: '이 일정을 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('events', id);
+    renderAll();
+    toast('일정을 삭제했어요.');
+  }
+
+  /* ===================================================================
+     11. 렌더링 — 식당 투표
+     =================================================================== */
+  function renderPolls() {
+    const open = state.restaurant_polls.filter(p => p.status !== 'closed')
+      .slice().sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    const closed = state.restaurant_polls.filter(p => p.status === 'closed')
+      .slice().sort((a, b) => String(b.closed_at || b.created_at || '').localeCompare(String(a.closed_at || a.created_at || '')));
+
+    let html = '';
+    open.forEach(p => { html += openPollHTML(p); });
+    if (!open.length) {
+      html += emptyState('🍽️', '진행 중인 식당 투표가 없어요', '오늘 뭐 먹을지 가족과 같이 정해 보세요!', '<button type="button" class="btn btn-primary" data-action="new-poll">＋ 새 투표 만들기</button>');
+    }
+    if (closed.length) {
+      html += '<h3 class="section-title">🗂️ 마감된 투표 <span class="muted">' + closed.length + '</span></h3>';
+      closed.forEach(p => { html += closedPollHTML(p); });
+    }
+    dom.pollsList.innerHTML = html;
+  }
+
+  function optionRowHTML(poll, o, info) {
+    const myVoteOptionId = info.myVoteOptionId;
+    const isMyVote = !!myVoteOptionId && myVoteOptionId === o.id;
+    const voters = info.votes.filter(v => v.option_id === o.id);
+    const pct = info.count > 0 ? Math.max(5, Math.round((info.count / Math.max(1, info.total)) * 100)) : 0;
+    let rankHtml;
+    if (info.isWinner) rankHtml = '🏆';
+    else if (info.count > 0 && info.rank === 1) rankHtml = '🥇';
+    else if (info.count > 0 && info.rank === 2) rankHtml = '🥈';
+    else if (info.count > 0 && info.rank === 3) rankHtml = '🥉';
+    else rankHtml = String(info.rank);
+
+    const link = safeUrl(o.link);
+    const votersHtml = voters.length
+      ? voters.map(v => {
+          const m = memberOf(v.voter_id);
+          return '<span class="voter-avatar" style="background:' + hexToRgba(m.color, 0.22) + '" title="' + escAttr(m.name) + '">' + esc(m.emoji) + '</span>';
+        }).join('')
+      : '<span class="no-votes">아직 표 없음</span>';
+
+    return '<div class="option-row' + (isMyVote ? ' voted' : '') + (info.isWinner ? ' winner' : '') + '" data-option="' + escAttr(o.id) + '">' +
+      '<div class="option-top">' +
+        '<span class="option-rank" aria-hidden="true">' + rankHtml + '</span>' +
+        '<div class="option-info">' +
+          '<div class="option-name">' + esc(o.name) +
+            (isMyVote ? ' <span class="my-vote-tag">내 선택 ✓</span>' : '') +
+            (info.isWinner ? ' <span class="win-tag">🏆 당첨</span>' : '') +
+          '</div>' +
+          (o.menu ? '<div class="option-menu">🍽️ ' + esc(o.menu) + '</div>' : '') +
+          (o.memo ? '<div class="option-memo">' + esc(o.memo) + '</div>' : '') +
+          (link ? '<a class="option-link" href="' + escAttr(link) + '" target="_blank" rel="noopener noreferrer">🔗 메뉴·가게 보기</a>' : '') +
+        '</div>' +
+        '<div class="option-right">' +
+          '<div class="option-count"><strong>' + info.count + '</strong><span>표</span></div>' +
+          (info.isOpen
+            ? '<button type="button" class="vote-btn' + (isMyVote ? ' is-voted' : '') + '" data-action="vote" data-poll="' + escAttr(poll.id) + '" data-option="' + escAttr(o.id) + '"' + (isMyVote ? ' aria-pressed="true"' : '') + '>' + (isMyVote ? '✓ 투표함' : '투표') + '</button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="option-bar"><span style="width:' + pct + '%"></span></div>' +
+      '<div class="option-foot">' +
+        '<div class="option-voters">' + votersHtml + '</div>' +
+        '<div class="option-tools">' +
+          '<button type="button" class="mini-btn" data-action="edit-option" data-id="' + escAttr(o.id) + '" aria-label="후보 수정" title="후보 수정">✏️</button>' +
+          '<button type="button" class="mini-btn" data-action="delete-option" data-id="' + escAttr(o.id) + '" aria-label="후보 삭제" title="후보 삭제">🗑️</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function openPollHTML(p) {
+    const st = pollStats(p.id);
+    const me = settings.currentMemberId;
+    const myVote = st.votes.find(v => v.voter_id === me);
+    const sorted = st.opts.slice().sort((a, b) => (st.counts[b.id] - st.counts[a.id]) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    const votedIds = new Set(st.votes.map(v => v.voter_id));
+    const notVoted = state.family_members.filter(m => !votedIds.has(m.id));
+    const info = { votes: st.votes, total: st.total, myVoteOptionId: myVote ? myVote.option_id : null, isOpen: true };
+    const optionsHtml = sorted.length
+      ? sorted.map((o, i) => optionRowHTML(p, o, Object.assign({ rank: i + 1, count: st.counts[o.id] || 0, isWinner: false }, info))).join('')
+      : '<div class="empty small"><div class="empty-desc">아직 후보가 없어요. 아래 ‘＋ 후보 식당 추가’를 눌러 보세요!</div></div>';
+
+    return '<article class="card poll-card" data-poll="' + escAttr(p.id) + '">' +
+      '<div class="poll-head">' +
+        '<div class="poll-head-main">' +
+          '<h3 class="poll-title">' + esc(p.title) + '</h3>' +
+          '<p class="poll-sub"><span class="live-dot" aria-hidden="true"></span> 투표 중 · ' + st.total + '표 · ' + votedIds.size + '/' + state.family_members.length + '명 참여</p>' +
+        '</div>' +
+        '<button type="button" class="mini-btn" data-action="poll-menu" data-id="' + escAttr(p.id) + '" aria-label="투표 관리" title="투표 관리">⋯</button>' +
+      '</div>' +
+      '<div class="poll-options">' + optionsHtml + '</div>' +
+      '<button type="button" class="btn btn-ghost btn-block btn-add-option" data-action="add-option" data-poll="' + escAttr(p.id) + '">＋ 후보 식당 추가</button>' +
+      (notVoted.length
+        ? '<div class="poll-wait"><span>아직 투표 전:</span>' + notVoted.map(m => '<span class="mini-member" style="background:' + hexToRgba(m.color, 0.15) + ';color:' + darken(m.color, 0.25) + '">' + esc(m.emoji) + ' ' + esc(m.name) + '</span>').join('') + '</div>'
+        : '<div class="poll-wait done">🎉 가족 모두 투표했어요!</div>') +
+      '<div class="poll-actions">' +
+        '<button type="button" class="btn btn-primary btn-block" data-action="close-poll" data-id="' + escAttr(p.id) + '">🏁 투표 마감하고 당첨 정하기</button>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function closedPollHTML(p) {
+    const w = pollWinnerInfo(p.id);
+    const st = w.st;
+    const me = settings.currentMemberId;
+    const myVote = st.votes.find(v => v.voter_id === me);
+    const sorted = st.opts.slice().sort((a, b) => (st.counts[b.id] - st.counts[a.id]) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    let winnerText;
+    if (w.winners.length > 1) winnerText = '🤝 공동 당첨: ' + w.winners.map(o => o.name).join(' · ') + ' (' + w.max + '표)';
+    else if (w.winners.length === 1) winnerText = '🏆 당첨: ' + w.winners[0].name + ' (' + w.max + '표)';
+    else winnerText = '아무도 투표하지 않았어요';
+    const info = { votes: st.votes, total: st.total, myVoteOptionId: myVote ? myVote.option_id : null, isOpen: false };
+    const optionsHtml = sorted.map((o, i) => optionRowHTML(p, o, Object.assign({ rank: i + 1, count: st.counts[o.id] || 0, isWinner: w.winners.some(x => x.id === o.id) }, info))).join('');
+
+    return '<details class="card poll-card poll-closed">' +
+      '<summary class="poll-closed-summary">' +
+        '<div class="poll-closed-main">' +
+          '<h3 class="poll-title">' + esc(p.title) + '</h3>' +
+          '<p class="poll-sub">' + esc(winnerText) + ' · ' + st.total + '표 · ' + esc(fmtDateShort(p.closed_at || p.created_at)) + ' 마감</p>' +
+        '</div>' +
+        '<span class="details-caret" aria-hidden="true">▾</span>' +
+      '</summary>' +
+      '<div class="poll-closed-body">' +
+        '<div class="poll-options">' + optionsHtml + '</div>' +
+        '<div class="poll-actions">' +
+          '<button type="button" class="btn btn-ghost" data-action="reopen-poll" data-id="' + escAttr(p.id) + '">↩️ 다시 열기</button>' +
+          '<button type="button" class="btn btn-ghost danger" data-action="delete-poll" data-id="' + escAttr(p.id) + '">🗑️ 투표 삭제</button>' +
+        '</div>' +
+      '</div>' +
+    '</details>';
+  }
+
+  function openPollModal() {
+    openFormModal({
+      title: '🍽️ 새 식당 투표 만들기',
+      submitLabel: '투표 만들기',
+      fieldsHTML:
+        '<label class="field"><span class="field-label">투표 제목</span><input class="input" name="title" type="text" maxlength="50" required value="오늘 저녁 메뉴 뭐 먹지?"></label>' +
+        '<label class="field"><span class="field-label">첫 번째 후보 식당</span><input class="input" name="optName" type="text" maxlength="40" required placeholder="예: 피자" autocomplete="off"></label>' +
+        '<div class="input-row">' +
+          '<label class="field"><span class="field-label">대표 메뉴 (선택)</span><input class="input" name="optMenu" type="text" maxlength="60" placeholder="예: 페퍼로니 피자"></label>' +
+          '<label class="field"><span class="field-label">링크 (선택)</span><input class="input" name="optLink" type="text" maxlength="300" placeholder="지도·메뉴 링크 붙여넣기" inputmode="url"></label>' +
+        '</div>' +
+        '<label class="field"><span class="field-label">메모 (선택)</span><input class="input" name="optMemo" type="text" maxlength="80" placeholder="예: 셋째가 제일 좋아해요"></label>' +
+        '<p class="hint small">후보는 만든 뒤에도 ‘＋ 후보 식당 추가’로 더 넣을 수 있어요.</p>',
+      onSubmit: async (fd) => {
+        const title = String(fd.get('title') || '').trim();
+        const optName = String(fd.get('optName') || '').trim();
+        if (!title) { toast('투표 제목을 입력해 주세요.'); return false; }
+        if (!optName) { toast('첫 번째 후보 식당 이름을 입력해 주세요.'); return false; }
+        const linkRaw = String(fd.get('optLink') || '').trim();
+        const pollRow = await adapter.insert('restaurant_polls', { title: title.slice(0, 50), status: 'open', winner_option_id: null, closed_at: null, created_at: nowISO() });
+        await adapter.insert('poll_options', {
+          poll_id: pollRow.id, name: optName.slice(0, 40),
+          menu: String(fd.get('optMenu') || '').trim().slice(0, 60),
+          memo: String(fd.get('optMemo') || '').trim().slice(0, 80),
+          link: linkRaw ? normalizeUrlInput(linkRaw) : '',
+          created_at: nowISO()
+        });
+        renderAll();
+        toast('투표를 만들었어요! 가족에게 알려 주세요 🗳️', 'success');
+      }
+    });
+  }
+
+  function openOptionModal(pollId, option) {
+    const isEdit = !!option;
+    const o = option || { poll_id: pollId, name: '', menu: '', memo: '', link: '' };
+    openFormModal({
+      title: isEdit ? '✏️ 후보 수정' : '＋ 후보 식당 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<label class="field"><span class="field-label">가게·메뉴 이름</span><input class="input" name="name" type="text" maxlength="40" required placeholder="예: 동네 김밥집" value="' + escAttr(o.name) + '"></label>' +
+        '<label class="field"><span class="field-label">대표 메뉴 (선택)</span><input class="input" name="menu" type="text" maxlength="60" placeholder="예: 참치김밥 + 라면" value="' + escAttr(o.menu || '') + '"></label>' +
+        '<label class="field"><span class="field-label">메모 (선택)</span><input class="input" name="memo" type="text" maxlength="80" placeholder="예: 빨리 먹기 좋아요" value="' + escAttr(o.memo || '') + '"></label>' +
+        '<label class="field"><span class="field-label">링크 (선택)</span><input class="input" name="link" type="text" maxlength="300" placeholder="지도·메뉴 링크" inputmode="url" value="' + escAttr(o.link || '') + '"></label>',
+      onSubmit: async (fd) => {
+        const name = String(fd.get('name') || '').trim();
+        if (!name) { toast('이름을 입력해 주세요.'); return false; }
+        const linkRaw = String(fd.get('link') || '').trim();
+        const row = {
+          name: name.slice(0, 40),
+          menu: String(fd.get('menu') || '').trim().slice(0, 60),
+          memo: String(fd.get('memo') || '').trim().slice(0, 80),
+          link: linkRaw ? normalizeUrlInput(linkRaw) : ''
+        };
+        if (isEdit) await adapter.update('poll_options', o.id, row);
+        else await adapter.insert('poll_options', Object.assign({ poll_id: pollId, created_at: nowISO() }, row));
+        renderAll();
+        toast(isEdit ? '후보를 수정했어요.' : '후보를 추가했어요! 🍽️', 'success');
+      }
+    });
+  }
+
+  function openPollTitleModal(poll) {
+    openFormModal({
+      title: '✏️ 투표 제목 바꾸기',
+      submitLabel: '저장',
+      fieldsHTML: '<label class="field"><span class="field-label">투표 제목</span><input class="input" name="title" type="text" maxlength="50" required value="' + escAttr(poll.title) + '"></label>',
+      onSubmit: async (fd) => {
+        const title = String(fd.get('title') || '').trim();
+        if (!title) { toast('제목을 입력해 주세요.'); return false; }
+        await adapter.update('restaurant_polls', poll.id, { title: title.slice(0, 50) });
+        renderAll();
+        toast('제목을 바꿨어요.');
+      }
+    });
+  }
+
+  function openPollMenu(pollId) {
+    const p = state.restaurant_polls.find(x => x.id === pollId);
+    if (!p) return;
+    if (p.status === 'closed') return;
+    uiActions('투표 관리', [
+      { emoji: '✏️', label: '제목 바꾸기', onSelect: () => openPollTitleModal(p) },
+      { emoji: '➕', label: '후보 추가', onSelect: () => openOptionModal(p.id, null) },
+      { emoji: '🏁', label: '투표 마감', onSelect: () => closePoll(p.id) },
+      { emoji: '🗑️', label: '투표 삭제', danger: true, onSelect: () => deletePoll(p.id) }
+    ]);
+  }
+
+  async function votePoll(pollId, optionId) {
+    const poll = state.restaurant_polls.find(x => x.id === pollId);
+    if (!poll || poll.status === 'closed') return;
+    const me = settings.currentMemberId;
+    if (!me) { openMemberPicker(); return; }
+    const option = state.poll_options.find(o => o.id === optionId);
+    if (!option) return;
+    const existing = state.poll_votes.find(v => v.poll_id === pollId && v.voter_id === me);
+    if (existing && existing.option_id === optionId) {
+      toast('이미 이 곳에 투표했어요! 다른 곳을 누르면 바꿀 수 있어요.');
+      return;
+    }
+    if (existing) await adapter.update('poll_votes', existing.id, { option_id: optionId });
+    else await adapter.insert('poll_votes', { poll_id: pollId, option_id: optionId, voter_id: me, created_at: nowISO() });
+    renderAll();
+    toast('🗳️ 「' + option.name + '」에 투표했어요!', 'success');
+  }
+
+  async function closePoll(pollId) {
+    const p = state.restaurant_polls.find(x => x.id === pollId);
+    if (!p || p.status === 'closed') return;
+    const w = pollWinnerInfo(pollId);
+    const ok = await uiConfirm({
+      title: '🏁 투표 마감',
+      message: w.st.total
+        ? '투표를 마감하고 당첨을 정할까요?\n지금까지 ' + w.st.total + '표가 모였어요. 마감 후에도 다시 열 수 있어요.'
+        : '아직 아무도 투표하지 않았어요.\n그래도 마감할까요? (마감 후 다시 열 수 있어요)',
+      confirmText: '마감하기'
+    });
+    if (!ok) return;
+    const singleWinner = w.winners.length === 1 ? w.winners[0].id : null;
+    await adapter.update('restaurant_polls', pollId, { status: 'closed', winner_option_id: singleWinner, closed_at: nowISO() });
+    renderAll();
+    showWinnerSheet(pollId);
+  }
+
+  function showWinnerSheet(pollId) {
+    const p = state.restaurant_polls.find(x => x.id === pollId);
+    if (!p) return;
+    const w = pollWinnerInfo(pollId);
+    let body;
+    if (w.winners.length) {
+      body = '<div class="winner-sheet">' +
+        '<div class="winner-emoji" aria-hidden="true">' + (w.winners.length > 1 ? '🤝' : '🏆') + '</div>' +
+        '<div class="winner-label">' + (w.winners.length > 1 ? '공동 당첨!' : '오늘의 당첨!') + '</div>' +
+        '<div class="winner-name">' + esc(w.winners.map(o => o.name).join(' · ')) + '</div>' +
+        '<div class="winner-votes">' + w.max + '표 · 전체 ' + w.st.total + '표</div>' +
+        '<div class="winner-options">' + w.winners.map(o =>
+          '<div class="winner-opt">' + (o.menu ? '🍽️ ' + esc(o.menu) : '') + (o.memo ? '<div class="winner-opt-memo">' + esc(o.memo) + '</div>' : '') + '</div>').join('') + '</div>' +
+        '<button type="button" class="btn btn-primary btn-block" data-action="close-sheet">좋아, 맛있게 먹자! 🎉</button>' +
+      '</div>';
+    } else {
+      body = '<div class="winner-sheet">' +
+        '<div class="winner-emoji" aria-hidden="true">🥲</div>' +
+        '<div class="winner-label">아직 표가 없어요</div>' +
+        '<p class="confirm-msg">아무도 투표하지 않아서 당첨을 정하지 못했어요.\n다시 열어 가족과 함께 투표해 보세요!</p>' +
+        '<button type="button" class="btn btn-primary btn-block" data-action="close-sheet">확인</button>' +
+      '</div>';
+    }
+    openSheet({ title: '🏁 투표 결과', className: 'winner-wrap', body: body });
+  }
+
+  async function reopenPoll(pollId) {
+    await adapter.update('restaurant_polls', pollId, { status: 'open', winner_option_id: null, closed_at: null });
+    renderAll();
+    toast('↩️ 투표를 다시 열었어요!', 'success');
+  }
+
+  async function deletePoll(pollId) {
+    const ok = await uiConfirm({ title: '투표 삭제', message: '이 투표를 삭제할까요?\n후보와 투표 기록도 함께 사라져요.', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.deleteWhere('poll_votes', { poll_id: pollId });
+    await adapter.deleteWhere('poll_options', { poll_id: pollId });
+    await adapter.remove('restaurant_polls', pollId);
+    renderAll();
+    toast('투표를 삭제했어요.');
+  }
+
+  async function deleteOption(optionId) {
+    const o = state.poll_options.find(x => x.id === optionId);
+    if (!o) return;
+    const ok = await uiConfirm({ title: '후보 삭제', message: '「' + o.name + '」 후보를 삭제할까요?\n이 후보에 들어간 표도 함께 사라져요.', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.deleteWhere('poll_votes', { option_id: optionId });
+    await adapter.remove('poll_options', optionId);
+    renderAll();
+    toast('후보를 삭제했어요.');
+  }
+
+  /* ===================================================================
+     12. 렌더링 — 오늘 할 일
+     =================================================================== */
+  function renderChores() {
+    const ds = ui.choreDate || todayStr();
+    const t = todayStr();
+    const isToday = ds === t;
+    dom.choreDateLabel.textContent = fmtKoreanDate(ds) + (isToday ? ' · 오늘' : ds === addDaysStr(t, 1) ? ' · 내일' : ds === addDaysStr(t, -1) ? ' · 어제' : '');
+    dom.choreTodayBtn.hidden = isToday;
+
+    const list = state.chores.filter(c => c.due_date === ds);
+    const doneCount = list.filter(c => c.done).length;
+    const pct = list.length ? Math.round((doneCount / list.length) * 100) : 0;
+    const allDone = list.length > 0 && doneCount === list.length;
+    const isEmpty = list.length === 0;
+
+    dom.choreSummary.innerHTML =
+      '<div class="chore-summary-top">' +
+        '<div>' +
+          '<div class="chore-summary-title">' + (isEmpty ? '오늘 할 일을 정해 보세요!' : allDone ? '🎉 모두 끝났어요! 최고예요!' : '할 일을 하나씩 해결해요 💪') + '</div>' +
+          '<div class="chore-summary-sub">' + (isEmpty ? '아직 할 일이 없어요' : list.length + '개 중 ' + doneCount + '개 완료') + '</div>' +
+        '</div>' +
+        '<div class="chore-pct">' + pct + '%</div>' +
+      '</div>' +
+      '<div class="progress"><span style="width:' + pct + '%"></span></div>' +
+      '<button type="button" class="btn btn-random btn-block" data-action="random-chores"' + (ui.rouletteActive ? ' disabled' : '') + '>' +
+        (ui.rouletteActive ? '🎲 담당자를 뽑는 중…' : '🎲 오늘 담당자 랜덤 뽑기') +
+      '</button>' +
+      '<p class="chore-random-hint">남은 할 일에 담당자를 골고루 랜덤으로 다시 정해요!</p>';
+
+    const sorted = list.slice().sort((a, b) => (Number(!!a.done) - Number(!!b.done)) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    dom.choreList.innerHTML = sorted.length
+      ? sorted.map(choreCardHTML).join('')
+      : emptyState('🧺', '이 날의 할 일이 없어요', '가족이 함께 할 일을 추가해 보세요!', '<button type="button" class="btn btn-primary" data-action="add-chore">＋ 할 일 추가</button>');
+  }
+
+  function choreCardHTML(c) {
+    const preview = (ui.rouletteActive && ui.roulette[c.id]) ? memberOf(ui.roulette[c.id]) : null;
+    const a = preview || memberOf(c.assignee_id);
+    const hasAssignee = preview ? true : !!c.assignee_id;
+    const shuffling = !!(ui.rouletteActive && ui.roulette[c.id]);
+    const chipStyle = hasAssignee ? 'background:' + hexToRgba(a.color, 0.16) + ';color:' + darken(a.color, 0.28) : '';
+    return '<div class="chore-card' + (c.done ? ' done' : '') + (shuffling ? ' shuffling' : '') + '" data-id="' + escAttr(c.id) + '">' +
+      '<button type="button" class="check-btn" data-action="toggle-chore" data-id="' + escAttr(c.id) + '" aria-label="' + (c.done ? '완료 취소' : '완료 체크') + '" aria-pressed="' + (c.done ? 'true' : 'false') + '">' + (c.done ? '✓' : '') + '</button>' +
+      '<div class="chore-main">' +
+        '<div class="chore-title">' + esc(c.title) + '</div>' +
+        '<button type="button" class="assignee-chip' + (hasAssignee ? '' : ' unassigned') + '" data-action="pick-assignee" data-id="' + escAttr(c.id) + '" style="' + chipStyle + '" aria-label="담당자 바꾸기">' +
+          (hasAssignee ? '<span class="avatar xs" style="background:' + hexToRgba(a.color, 0.25) + '">' + esc(a.emoji) + '</span><span>' + esc(a.name) + '</span>' : '＋ 담당자 정하기') +
+        '</button>' +
+      '</div>' +
+      '<button type="button" class="mini-btn" data-action="edit-chore" data-id="' + escAttr(c.id) + '" aria-label="할 일 수정" title="수정">✏️</button>' +
+      '<button type="button" class="mini-btn" data-action="delete-chore" data-id="' + escAttr(c.id) + '" aria-label="할 일 삭제" title="삭제">🗑️</button>' +
+    '</div>';
+  }
+
+  function openAssigneePicker(choreId) {
+    const c = state.chores.find(x => x.id === choreId);
+    if (!c) return;
+    const body = '<div class="pick-list">' +
+      state.family_members.map(m =>
+        '<button type="button" class="pick-row' + (c.assignee_id === m.id ? ' active' : '') + '" data-pick="' + escAttr(m.id) + '" style="--mc:' + escAttr(m.color) + '">' +
+          '<span class="avatar" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' +
+          '<span class="pick-name">' + esc(m.name) + '</span>' +
+          (c.assignee_id === m.id ? '<span class="pick-check" aria-hidden="true">✓</span>' : '') +
+        '</button>').join('') +
+      '<button type="button" class="pick-row unassigned' + (!c.assignee_id ? ' active' : '') + '" data-pick="">' +
+        '<span class="avatar ghost">🙅</span><span class="pick-name">미정 (담당자 비우기)</span>' +
+        (!c.assignee_id ? '<span class="pick-check" aria-hidden="true">✓</span>' : '') +
+      '</button>' +
+    '</div>';
+    openSheet({
+      title: '🧺 누가 할까요?',
+      className: 'pick-sheet',
+      body: '<p class="sheet-lead">「' + esc(c.title) + '」 담당자를 골라 주세요.</p>' + body,
+      onMount(sheet) {
+        $$('[data-pick]', sheet).forEach(btn => btn.addEventListener('click', () => {
+          const id = btn.dataset.pick || null;
+          closeOverlay();
+          Promise.resolve()
+            .then(() => adapter.update('chores', choreId, { assignee_id: id }))
+            .then(() => {
+              renderAll();
+              if (id) {
+                const m = memberOf(id);
+                toast(m.emoji + ' ' + m.name + ' 담당으로 바꿨어요!', 'success');
+              } else toast('담당자를 비웠어요.');
+            })
+            .catch(handleAsyncError);
+        }));
+      }
+    });
+  }
+
+  function openChoreModal(chore) {
+    const isEdit = !!chore;
+    const c = chore || { title: '', assignee_id: null, due_date: ui.choreDate || todayStr() };
+    openFormModal({
+      title: isEdit ? '✏️ 할 일 수정' : '✅ 새 할 일 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<label class="field"><span class="field-label">할 일 내용</span><input class="input" name="title" type="text" maxlength="60" required placeholder="예: 설거지 하기" value="' + escAttr(c.title) + '"></label>' +
+        '<label class="field"><span class="field-label">날짜</span><input class="input" name="due_date" type="date" required value="' + escAttr(c.due_date || todayStr()) + '"></label>' +
+        '<div class="field"><span class="field-label">담당자 (나중에 정해도 돼요)</span><div class="chip-options">' + memberChipOptionsHTML('assignee_id', c.assignee_id, true, '미정') + '</div></div>',
+      onSubmit: async (fd) => {
+        const title = String(fd.get('title') || '').trim();
+        const due = String(fd.get('due_date') || '').trim();
+        if (!title) { toast('할 일 내용을 입력해 주세요.'); return false; }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) { toast('날짜를 골라 주세요.'); return false; }
+        const row = { title: title.slice(0, 60), due_date: due, assignee_id: String(fd.get('assignee_id') || '') || null };
+        if (isEdit) await adapter.update('chores', c.id, row);
+        else await adapter.insert('chores', Object.assign({ done: false, created_at: nowISO() }, row));
+        ui.choreDate = due;
+        renderAll();
+        toast(isEdit ? '할 일을 수정했어요.' : '할 일을 추가했어요! ✅', 'success');
+      }
+    });
+  }
+
+  async function toggleChore(id) {
+    const c = state.chores.find(x => x.id === id);
+    if (!c) return;
+    await adapter.update('chores', id, { done: !c.done });
+    renderAll();
+    if (!c.done) {
+      const list = state.chores.filter(x => x.due_date === c.due_date);
+      if (list.length && list.every(x => x.done)) toast('🎉 오늘 할 일 모두 끝! 정말 잘했어요!', 'success');
+    }
+  }
+
+  async function deleteChore(id) {
+    const ok = await uiConfirm({ title: '할 일 삭제', message: '이 할 일을 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('chores', id);
+    renderAll();
+    toast('할 일을 삭제했어요.');
+  }
+
+  async function randomAssignChores() {
+    if (ui.rouletteActive) return;
+    const ds = ui.choreDate || todayStr();
+    const targets = state.chores.filter(c => c.due_date === ds && !c.done);
+    if (!targets.length) { toast('🎉 오늘은 남은 할 일이 없어요!'); return; }
+    if (!state.family_members.length) return;
+    const shuffled = shuffle(state.family_members);
+    const picks = targets.map((c, i) => shuffled[i % shuffled.length].id);
+
+    ui.rouletteActive = true;
+    ui.roulette = {};
+    targets.forEach(t => { ui.roulette[t.id] = pickRandom(state.family_members).id; });
+    renderChores();
+    const timer = setInterval(() => {
+      targets.forEach(t => { ui.roulette[t.id] = pickRandom(state.family_members).id; });
+      renderChores();
+    }, 90);
+    await wait(1100);
+    clearInterval(timer);
+    ui.rouletteActive = false;
+    ui.roulette = {};
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        await adapter.update('chores', targets[i].id, { assignee_id: picks[i] });
+      }
+      renderAll();
+      toast('🎲 오늘 담당자를 랜덤으로 새로 뽑았어요!', 'success');
+    } catch (err) {
+      renderAll();
+      handleAsyncError(err);
+    }
+  }
+
+  /* ===================================================================
+     13. 렌더링 — 게임 개발 보드
+     =================================================================== */
+  function renderGames() {
+    const counts = { idea: 0, making: 0, test: 0, done: 0 };
+    state.game_tasks.forEach(t => { if (counts[t.status] !== undefined) counts[t.status] += 1; });
+    const total = state.game_tasks.length;
+    const done = counts.done;
+    dom.gamesSummary.innerHTML =
+      '<div class="stat-tiles">' +
+        '<div class="stat-tile"><span class="stat-num">' + total + '</span><span class="stat-label">전체 게임</span></div>' +
+        '<div class="stat-tile done"><span class="stat-num">' + done + '</span><span class="stat-label">완성</span></div>' +
+        '<div class="stat-tile prog"><span class="stat-num">' + (total - done) + '</span><span class="stat-label">진행 중</span></div>' +
+      '</div>' +
+      '<p class="games-breakdown">💡 아이디어 ' + counts.idea + ' · 🛠️ 만들기 ' + counts.making + ' · 🧪 테스트 ' + counts.test + ' · 🎉 완료 ' + counts.done + '</p>';
+
+    dom.gamesBoard.innerHTML = STATUSES.map(st => {
+      const tasks = state.game_tasks.filter(t => t.status === st.id)
+        .slice().sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
+      return '<section class="kcol" style="--sc:' + st.color + ';--sc-soft:' + hexToRgba(st.color, 0.1) + '">' +
+        '<header class="kcol-head">' +
+          '<span class="kcol-emoji" aria-hidden="true">' + st.emoji + '</span>' +
+          '<h3>' + st.label + '</h3>' +
+          '<span class="kcol-count">' + tasks.length + '</span>' +
+        '</header>' +
+        '<div class="kcol-body">' +
+          tasks.map(t => taskCardHTML(t, st)).join('') +
+          '<button type="button" class="kcol-add" data-action="add-game" data-status="' + st.id + '">＋ ' + st.label + ' 추가</button>' +
+        '</div>' +
+      '</section>';
+    }).join('');
+  }
+
+  function taskCardHTML(t, st) {
+    const a = memberOf(t.assignee_id);
+    const hasA = !!t.assignee_id;
+    const nextIdx = STATUSES.findIndex(s => s.id === t.status) + 1;
+    const next = STATUSES[nextIdx];
+    return '<article class="task-card" data-id="' + escAttr(t.id) + '">' +
+      '<button type="button" class="task-open" data-action="edit-game" data-id="' + escAttr(t.id) + '">' +
+        '<span class="task-title">' + esc(t.title) + '</span>' +
+        (t.memo ? '<span class="task-memo">' + esc(t.memo) + '</span>' : '') +
+      '</button>' +
+      '<footer class="task-foot">' +
+        '<span class="task-assignee' + (hasA ? '' : ' unassigned') + '"' + (hasA ? ' style="background:' + hexToRgba(a.color, 0.15) + ';color:' + darken(a.color, 0.28) + '"' : '') + '>' +
+          (hasA ? esc(a.emoji) + ' ' + esc(a.name) : '담당자 없음') +
+        '</span>' +
+        (next
+          ? '<button type="button" class="advance-btn" data-action="advance-game" data-id="' + escAttr(t.id) + '" style="background:' + hexToRgba(next.color, 0.16) + ';color:' + darken(next.color, 0.3) + '">' + next.emoji + ' ' + next.label + '로 →</button>'
+          : '<span class="done-stamp">완성! 🎉</span>') +
+      '</footer>' +
+    '</article>';
+  }
+
+  function openGameModal(task, defaultStatus) {
+    const isEdit = !!task;
+    const cur = getCurrentMember();
+    const g = task || { title: '', memo: '', assignee_id: cur ? cur.id : null, status: defaultStatus || 'idea' };
+    const statusChips = STATUSES.map(s =>
+      '<label class="chip-option"><input type="radio" name="status" value="' + s.id + '"' + (g.status === s.id ? ' checked' : '') + '>' +
+      '<span class="chip-face" style="--mc:' + s.color + '">' + s.emoji + ' ' + s.label + '</span></label>').join('');
+    openFormModal({
+      title: isEdit ? '✏️ 게임 아이디어 수정' : '🎮 새 게임 아이디어',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      extraHTML: isEdit ? '<button type="button" class="btn btn-ghost danger btn-block" data-action="delete-game" data-id="' + escAttr(task.id) + '">🗑️ 이 게임 아이디어 삭제</button>' : '',
+      fieldsHTML:
+        '<label class="field"><span class="field-label">게임 제목</span><input class="input" name="title" type="text" maxlength="50" required placeholder="예: 뱀 게임 만들기" value="' + escAttr(g.title) + '"></label>' +
+        '<label class="field"><span class="field-label">짧은 메모 (선택)</span><textarea class="input" name="memo" maxlength="160" rows="2" placeholder="어떤 게임인지 한 줄로 적어 보세요">' + esc(g.memo || '') + '</textarea></label>' +
+        '<div class="field"><span class="field-label">담당자</span><div class="chip-options">' + memberChipOptionsHTML('assignee_id', g.assignee_id, true, '미정') + '</div></div>' +
+        '<div class="field"><span class="field-label">진행 상태</span><div class="chip-options">' + statusChips + '</div></div>',
+      onSubmit: async (fd) => {
+        const title = String(fd.get('title') || '').trim();
+        if (!title) { toast('게임 제목을 입력해 주세요.'); return false; }
+        const status = String(fd.get('status') || 'idea');
+        const row = {
+          title: title.slice(0, 50),
+          memo: String(fd.get('memo') || '').trim().slice(0, 160),
+          assignee_id: String(fd.get('assignee_id') || '') || null,
+          status: STATUS_MAP[status] ? status : 'idea',
+          updated_at: nowISO()
+        };
+        if (isEdit) await adapter.update('game_tasks', g.id, row);
+        else await adapter.insert('game_tasks', Object.assign({ created_at: nowISO() }, row));
+        renderAll();
+        toast(isEdit ? '게임 아이디어를 수정했어요.' : '새 아이디어를 추가했어요! 🎮', 'success');
+      }
+    });
+  }
+
+  async function advanceGame(id) {
+    const t = state.game_tasks.find(x => x.id === id);
+    if (!t) return;
+    const idx = STATUSES.findIndex(s => s.id === t.status);
+    const next = STATUSES[idx + 1];
+    if (!next) return;
+    await adapter.update('game_tasks', id, { status: next.id, updated_at: nowISO() });
+    renderAll();
+    if (next.id === 'done') toast('🎉 완성! 정말 멋져요!', 'success');
+    else toast(next.emoji + ' ' + next.label + ' 단계로 옮겼어요!');
+  }
+
+  async function deleteGame(id) {
+    closeOverlay();
+    const ok = await uiConfirm({ title: '게임 아이디어 삭제', message: '이 게임 아이디어를 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('game_tasks', id);
+    renderAll();
+    toast('게임 아이디어를 삭제했어요.');
+  }
+
+  /* ===================================================================
+     14. 렌더링 — 유튜브 수익화 트래커
+     =================================================================== */
+  function renderYoutube() {
+    const all = state.youtube_channels;
+    const totals = computeYtTotals();
+    dom.ytSummary.innerHTML =
+      '<div class="stat-tiles">' +
+        '<div class="stat-tile"><span class="stat-num">' + totals.channels + '</span><span class="stat-label">가족 전체 채널</span></div>' +
+        '<div class="stat-tile done"><span class="stat-num">' + totals.monetized + '</span><span class="stat-label">수익화 달성 채널</span><span class="stat-sub">2단계 ' + totals.stage2Done + ' · 1단계 ' + totals.stage1Only + '</span></div>' +
+        '<div class="stat-tile"><span class="stat-num">' + formatCount(totals.subscribers) + '</span><span class="stat-label">총 구독자</span>' + (totals.subscribers >= 10000 ? '<span class="stat-sub">' + fmtNum(totals.subscribers) + '명</span>' : '') + '</div>' +
+      '</div>';
+
+    dom.ytFilter.innerHTML =
+      '<button type="button" class="filter-chip' + (ui.ytFilter === 'all' ? ' active' : '') + '" data-action="yt-filter" data-id="all">전체 <span class="fc-count">' + all.length + '</span></button>' +
+      state.family_members.map(m => {
+        const n = all.filter(c => c.owner_id === m.id).length;
+        return '<button type="button" class="filter-chip' + (ui.ytFilter === m.id ? ' active' : '') + '" data-action="yt-filter" data-id="' + escAttr(m.id) + '" style="--mc:' + escAttr(m.color) + '">' +
+          '<span class="avatar xs" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' + esc(m.name) + ' <span class="fc-count">' + n + '</span>' +
+        '</button>';
+      }).join('');
+
+    const curBasis = ytBasisSetting();
+    dom.ytBasis.innerHTML = [['auto', '자동'], ['watch', '시청시간'], ['shorts', '쇼츠']].map(pair =>
+      '<button type="button" class="seg-btn' + (curBasis === pair[0] ? ' active' : '') + '" data-action="yt-basis" data-basis="' + pair[0] + '">' + pair[1] + '</button>').join('');
+
+    const items = all.map(c => ({ c: c, p: computeYtProgress(c) }));
+    const filtered = ui.ytFilter === 'all' ? items : items.filter(x => x.c.owner_id === ui.ytFilter);
+    const sorted = filtered.slice().sort((a, b) => {
+      const ia = state.family_members.findIndex(m => m.id === a.c.owner_id);
+      const ib = state.family_members.findIndex(m => m.id === b.c.owner_id);
+      return ((ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)) || String(a.c.created_at || '').localeCompare(String(b.c.created_at || ''));
+    });
+
+    if (!sorted.length) {
+      dom.ytList.innerHTML = emptyState('📺', '아직 이 담당자의 채널이 없어요', '채널 추가로 유튜브 채널을 등록해 보세요!', '<button type="button" class="btn btn-primary" data-action="add-channel">＋ 채널 추가</button>');
+    } else {
+      dom.ytList.innerHTML = sorted.map(x => ytCardHTML(x.c, x.p)).join('');
+    }
+  }
+
+  function ytStageRowHTML(stageNum, st, title, includeUploads) {
+    const basisLabel = st.basis === 'shorts' ? '쇼츠 조회수 기준' : '시청시간 기준';
+    const subsChip = '<span class="crit ' + (st.subsOk ? 'ok' : 'todo') + '">' + (st.subsOk ? '✓' : '○') + ' 구독자 ' + fmtNum(st.subs) + '/' + fmtNum(st.subsThreshold) + '명' +
+      (!st.subsOk ? ' <em>(남은 ' + fmtNum(st.remSubs) + '명)</em>' : '') + '</span>';
+    const uploadChip = includeUploads ? '<span class="crit ' + (st.uploadsOk ? 'ok' : 'todo') + '">' + (st.uploadsOk ? '✓' : '○') + ' 업로드 ' + fmtNum(st.uploads) + '/' + fmtNum(st.uploadsThreshold) + '개' +
+      (!st.uploadsOk ? ' <em>(남은 ' + fmtNum(st.remUploads) + '개)</em>' : '') + '</span>' : '';
+    const isShorts = st.basis === 'shorts';
+    const viewChip = '<span class="crit ' + (st.viewsOk ? 'ok' : 'todo') + '">' + (st.viewsOk ? '✓' : '○') + ' ' + (isShorts ? '쇼츠 ' : '시청시간 ') +
+      (isShorts
+        ? formatCount(st.viewValue) + '/' + formatCount(st.viewThreshold) + '회' + (!st.viewsOk ? ' <em>(남은 ' + formatCount(st.remViews) + '회)</em>' : '')
+        : fmtNum(st.viewValue) + '/' + fmtNum(st.viewThreshold) + '시간' + (!st.viewsOk ? ' <em>(남은 ' + fmtNum(st.remViews) + '시간)</em>' : '')) +
+      '</span>';
+    return '<div class="stage-row' + (st.achieved ? ' achieved' : '') + '">' +
+      '<div class="stage-head">' +
+        '<div class="stage-title"><span class="stage-num">' + stageNum + '단계</span> ' + title + ' <span class="stage-basis">' + basisLabel + '</span></div>' +
+        '<div class="stage-pct">' + (st.achieved ? '달성 ✓' : st.percent + '%') + '</div>' +
+      '</div>' +
+      '<div class="stage-bar"><span style="width:' + st.percent + '%"></span></div>' +
+      '<div class="stage-criteria">' + subsChip + uploadChip + viewChip + '</div>' +
+      '<div class="stage-remaining">' + (st.achieved ? '🎉 모든 조건을 채웠어요!' : '남은 것: ' + esc(ytRemainingText(st, includeUploads))) + '</div>' +
+    '</div>';
+  }
+
+  function ytCardHTML(c, p) {
+    const a = memberOf(c.owner_id);
+    let badge, badgeClass;
+    if (p.achievedStage === 2) { badge = '🏆 2단계 달성 · 광고 수익'; badgeClass = 'gold'; }
+    else if (p.achievedStage === 1) { badge = '🎉 1단계 달성'; badgeClass = 'green'; }
+    else { badge = '🌱 수익화 준비 중'; badgeClass = ''; }
+    const url = c.channel_url ? shortYtUrl(c.channel_url) : '';
+
+    return '<article class="card yt-card" data-id="' + escAttr(c.id) + '">' +
+      '<div class="yt-head">' +
+        '<span class="avatar" style="background:' + hexToRgba(a.color, 0.18) + '">' + esc(a.emoji) + '</span>' +
+        '<div class="yt-title-wrap">' +
+          '<h3 class="yt-name">' + esc(c.name) + '</h3>' +
+          '<div class="yt-meta">' +
+            '<span class="chip-author" style="background:' + hexToRgba(a.color, 0.15) + ';color:' + darken(a.color, 0.28) + '">' + esc(a.emoji) + ' ' + esc(a.name) + '</span>' +
+            '<span class="yt-status ' + badgeClass + '">' + badge + '</span>' +
+            (url ? '<span class="yt-url">' + esc(url) + '</span>' : '') +
+          '</div>' +
+        '</div>' +
+        '<button type="button" class="mini-btn" data-action="edit-channel" data-id="' + escAttr(c.id) + '" aria-label="채널 수정" title="수정">✏️</button>' +
+        '<button type="button" class="mini-btn" data-action="delete-channel" data-id="' + escAttr(c.id) + '" aria-label="채널 삭제" title="삭제">🗑️</button>' +
+      '</div>' +
+      '<div class="yt-stats-row">' +
+        '<div><span class="ys-label">구독자</span><strong>' + fmtNum(c.subscribers) + '<small>명</small></strong></div>' +
+        '<div><span class="ys-label">최근 1년 시청시간</span><strong>' + fmtNum(c.watch_hours) + '<small>시간</small></strong></div>' +
+        '<div><span class="ys-label">최근 90일 쇼츠</span><strong>' + formatCount(c.shorts_views) + '<small>회</small></strong></div>' +
+        '<div><span class="ys-label">최근 90일 업로드</span><strong>' + fmtNum(c.uploads_90d) + '<small>개</small></strong></div>' +
+      '</div>' +
+      '<div class="yt-stages">' +
+        ytStageRowHTML(1, p.stage1, '팬 펀딩·쇼핑 등', true) +
+        ytStageRowHTML(2, p.stage2, '광고 수익 창출', false) +
+      '</div>' +
+      (c.memo ? '<p class="yt-memo">📝 ' + esc(c.memo) + '</p>' : '') +
+      '<div class="yt-quick">' +
+        '<div class="quick-label">⚡ 숫자 빠른 수정 <span class="quick-tip">고치고 저장 → 오늘 날짜로 자동 갱신 · ‘350만’ 입력 OK</span></div>' +
+        '<div class="quick-grid">' +
+          '<label>구독자<input data-yt-quick="subscribers" value="' + escAttr(fmtNum(c.subscribers)) + '" inputmode="decimal" aria-label="구독자 수"></label>' +
+          '<label>시청시간<input data-yt-quick="watch_hours" value="' + escAttr(fmtNum(c.watch_hours)) + '" inputmode="decimal" aria-label="최근 1년 시청시간"></label>' +
+          '<label>쇼츠<input data-yt-quick="shorts_views" value="' + escAttr(formatCount(c.shorts_views)) + '" inputmode="decimal" aria-label="최근 90일 쇼츠 조회수"></label>' +
+          '<label>업로드<input data-yt-quick="uploads_90d" value="' + escAttr(fmtNum(c.uploads_90d)) + '" inputmode="numeric" aria-label="최근 90일 업로드 수"></label>' +
+        '</div>' +
+        '<div class="yt-quick-foot">' +
+          '<span class="yt-updated">마지막 업데이트: ' + esc(fmtDateShort(c.last_updated)) + (c.last_updated === todayStr() ? ' (오늘 ✓)' : '') + '</span>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="yt-save-quick" data-id="' + escAttr(c.id) + '">저장</button>' +
+        '</div>' +
+      '</div>' +
+      (YT_API_READY
+        ? '<button type="button" class="btn btn-ghost btn-sm btn-block yt-sync-btn" data-action="yt-sync" data-id="' + escAttr(c.id) + '">🔄 구독자 수 자동 불러오기 (YouTube Data API)</button>'
+        : '') +
+    '</article>';
+  }
+
+  function openChannelModal(ch) {
+    const isEdit = !!ch;
+    const cur = getCurrentMember();
+    const c = ch || {
+      name: '', owner_id: cur ? cur.id : (state.family_members[0] || {}).id,
+      channel_url: '', subscribers: 0, watch_hours: 0, shorts_views: 0, uploads_90d: 0,
+      memo: '', last_updated: todayStr()
+    };
+    openFormModal({
+      title: isEdit ? '✏️ 유튜브 채널 수정' : '📺 유튜브 채널 추가',
+      submitLabel: isEdit ? '저장' : '채널 추가',
+      sheetClass: 'wide-sheet',
+      fieldsHTML:
+        '<div class="input-row">' +
+          '<label class="field"><span class="field-label">채널명</span><input class="input" name="name" type="text" maxlength="40" required placeholder="예: 우리 집 낚시 채널" value="' + escAttr(c.name) + '"></label>' +
+          '<label class="field"><span class="field-label">마지막 업데이트일</span><input class="input" name="last_updated" type="date" value="' + escAttr(String(c.last_updated || todayStr()).slice(0, 10)) + '"></label>' +
+        '</div>' +
+        '<div class="field"><span class="field-label">담당자</span><div class="chip-options">' + memberChipOptionsHTML('owner_id', c.owner_id, false) + '</div></div>' +
+        '<label class="field"><span class="field-label">채널 URL · @핸들 · 채널 ID (선택)</span><input class="input" name="channel_url" type="text" maxlength="200" placeholder="https://youtube.com/@handle 또는 @handle 또는 UC…" value="' + escAttr(c.channel_url || '') + '" autocomplete="off"></label>' +
+        '<div class="quick-grid form-grid">' +
+          '<label>구독자 수<input class="input" name="subscribers" type="text" inputmode="decimal" value="' + escAttr(fmtNum(c.subscribers)) + '"></label>' +
+          '<label>최근 1년 공개 시청시간(시간)<input class="input" name="watch_hours" type="text" inputmode="decimal" value="' + escAttr(fmtNum(c.watch_hours)) + '"></label>' +
+          '<label>최근 90일 쇼츠 조회수<input class="input" name="shorts_views" type="text" inputmode="decimal" value="' + escAttr(formatCount(c.shorts_views)) + '"></label>' +
+          '<label>최근 90일 업로드 수<input class="input" name="uploads_90d" type="text" inputmode="numeric" value="' + escAttr(fmtNum(c.uploads_90d)) + '"></label>' +
+        '</div>' +
+        '<label class="field"><span class="field-label">메모 · 업로드 목표 (선택)</span><textarea class="input" name="memo" maxlength="160" rows="2" placeholder="예: 주 2회 올리기 · 다음 목표: 구독자 1,000명">' + esc(c.memo || '') + '</textarea></label>' +
+        '<p class="hint small">※ 구독자 수만 YouTube Data API로 자동 확인이 가능하고, 시청시간·쇼츠 조회수·업로드 수는 YouTube Studio의 비공개 분석 지표라서 직접 입력해야 해요.</p>',
+      onSubmit: async (fd) => {
+        const name = String(fd.get('name') || '').trim();
+        if (!name) { toast('채널명을 입력해 주세요.'); return false; }
+        const ownerId = String(fd.get('owner_id') || '');
+        if (!ownerId) { toast('담당자를 골라 주세요.'); return false; }
+        const url = String(fd.get('channel_url') || '').trim().slice(0, 200);
+        const ident = parseYoutubeIdentifier(url);
+        const lastUpdated = String(fd.get('last_updated') || '').trim();
+        const row = {
+          name: name.slice(0, 40),
+          owner_id: ownerId,
+          channel_url: url,
+          channel_id: ident && ident.type === 'id' ? ident.value : (isEdit ? (ch.channel_id || '') : ''),
+          subscribers: Math.round(parseNumberInput(fd.get('subscribers'))),
+          watch_hours: parseNumberInput(fd.get('watch_hours')),
+          shorts_views: Math.round(parseNumberInput(fd.get('shorts_views'))),
+          uploads_90d: Math.round(parseNumberInput(fd.get('uploads_90d'))),
+          memo: String(fd.get('memo') || '').trim().slice(0, 160),
+          last_updated: /^\d{4}-\d{2}-\d{2}$/.test(lastUpdated) ? lastUpdated : todayStr()
+        };
+        if (isEdit) await adapter.update('youtube_channels', c.id, row);
+        else await adapter.insert('youtube_channels', Object.assign({ created_at: nowISO() }, row));
+        renderAll();
+        toast(isEdit ? '채널 정보를 수정했어요.' : '유튜브 채널을 추가했어요! 📺', 'success');
+      }
+    });
+  }
+
+  async function saveQuickYt(id) {
+    const card = dom.ytList.querySelector('.yt-card[data-id="' + id + '"]');
+    const ch = state.youtube_channels.find(c => c.id === id);
+    if (!card || !ch) return;
+    const read = (field) => {
+      const input = card.querySelector('[data-yt-quick="' + field + '"]');
+      return input ? parseNumberInput(input.value) : 0;
+    };
+    const next = {
+      subscribers: Math.round(read('subscribers')),
+      watch_hours: read('watch_hours'),
+      shorts_views: Math.round(read('shorts_views')),
+      uploads_90d: Math.round(read('uploads_90d'))
+    };
+    const changed = Object.keys(next).some(k => Number(ch[k] || 0) !== Number(next[k] || 0));
+    if (!changed) { toast('바뀐 숫자가 없어요. 숫자를 고친 뒤 저장을 눌러 주세요.'); return; }
+    await adapter.update('youtube_channels', id, Object.assign({}, next, { last_updated: todayStr() }));
+    renderAll();
+    toast('✅ 오늘 날짜로 업데이트했어요! 수익화 진행률도 새로 계산됐어요.', 'success');
+  }
+
+  async function syncYoutubeSubscribers(id) {
+    if (!YT_API_READY) {
+      toast('config.js에 YOUTUBE_API_KEY를 넣으면 구독자 수를 자동으로 불러올 수 있어요.');
+      return;
+    }
+    const ch = state.youtube_channels.find(c => c.id === id);
+    if (!ch) return;
+    const ident = parseYoutubeIdentifier(ch.channel_url || '') || (ch.channel_id ? { type: 'id', value: ch.channel_id } : null);
+    if (!ident) { toast('채널 주소(@핸들 또는 UC… 채널 ID)를 먼저 ‘채널 수정’에서 입력해 주세요.'); return; }
+    let params;
+    if (ident.type === 'id') params = 'id=' + encodeURIComponent(ident.value);
+    else if (ident.type === 'username') params = 'forUsername=' + encodeURIComponent(ident.value);
+    else params = 'forHandle=' + encodeURIComponent(ident.value);
+    const url = 'https://www.googleapis.com/youtube/v3/channels?part=statistics&' + params + '&key=' + encodeURIComponent(YOUTUBE_API_KEY);
+    toast('🔄 구독자 수를 불러오는 중…');
+    let res, data;
+    try { res = await fetch(url); data = await res.json(); }
+    catch (e) { toast('인터넷 연결을 확인해 주세요.', 'error'); return; }
+    if (!res.ok) {
+      console.error('YouTube API error', data);
+      const msg = data && data.error && data.error.message ? data.error.message : ('HTTP ' + res.status);
+      toast('YouTube API 오류: ' + String(msg).slice(0, 120), 'long');
+      return;
+    }
+    const item = data && data.items && data.items[0];
+    if (!item || !item.statistics || item.statistics.hiddenSubscriberCount || item.statistics.subscriberCount == null) {
+      toast('구독자 수를 찾지 못했어요. 채널 주소(@핸들/UC ID)와 구독자 수 공개 설정을 확인해 주세요.', 'long');
+      return;
+    }
+    const subs = Number(item.statistics.subscriberCount) || 0;
+    const patch = { subscribers: subs, last_updated: todayStr() };
+    if (item.id) patch.channel_id = item.id;
+    await adapter.update('youtube_channels', id, patch);
+    renderAll();
+    toast('✅ 구독자 ' + fmtNum(subs) + '명으로 업데이트했어요! (시청시간·쇼츠는 직접 입력)', 'success');
+  }
+
+  async function deleteChannel(id) {
+    const ch = state.youtube_channels.find(c => c.id === id);
+    if (!ch) return;
+    const ok = await uiConfirm({ title: '채널 삭제', message: '「' + ch.name + '」 채널을 삭제할까요?\n구독자 수·수익화 기록도 함께 사라져요.', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('youtube_channels', id);
+    renderAll();
+    toast('채널을 삭제했어요.');
+  }
+
+  /* ===================================================================
+     15. 렌더링 — 학습 보드
+     =================================================================== */
+  function renderStudy() {
+    const filter = ui.studyFilter;
+    const inFilter = (id) => filter === 'all' || id === filter;
+    dom.studyFilter.innerHTML =
+      '<button type="button" class="filter-chip' + (filter === 'all' ? ' active' : '') + '" data-action="study-filter" data-id="all">전체</button>' +
+      state.family_members.map(m =>
+        '<button type="button" class="filter-chip' + (filter === m.id ? ' active' : '') + '" data-action="study-filter" data-id="' + escAttr(m.id) + '" style="--mc:' + escAttr(m.color) + '">' +
+          '<span class="avatar xs" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' + esc(m.name) +
+        '</button>').join('');
+
+    const todayKey = todayDayKey();
+    const selectedDay = ui.studyDay || todayKey;
+
+    /* --- 학원 스케줄 --- */
+    const academies = state.academy_schedules.filter(a => inFilter(a.child_id));
+    const dayStrip = '<div class="week-strip" role="tablist" aria-label="요일 선택">' +
+      WEEK_ORDER.map(k => {
+        const cnt = academies.filter(a => (a.days || []).includes(k)).length;
+        const isToday = k === todayKey;
+        const isActive = k === selectedDay;
+        return '<button type="button" class="week-day' + (isActive ? ' active' : '') + (isToday ? ' today' : '') + '" data-action="study-day" data-day="' + k + '" role="tab" aria-selected="' + (isActive ? 'true' : 'false') + '">' +
+          '<span class="wd-label">' + DAY_LABELS[k] + '</span>' +
+          '<span class="wd-dots">' + (cnt ? Array.from({ length: Math.min(cnt, 3) }).map(() => '<i></i>').join('') : '<i class="none"></i>') + '</span>' +
+          (isToday ? '<span class="wd-today">오늘</span>' : '') +
+        '</button>';
+      }).join('') + '</div>';
+
+    const dayList = academies.filter(a => (a.days || []).includes(selectedDay))
+      .slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+    const dayIsToday = selectedDay === todayKey;
+    const dayDetail = '<div class="day-detail-head"><strong>' + DAY_LABELS[selectedDay] + '요일' + (dayIsToday ? ' · 오늘' : '') + '</strong><span class="muted">수업 ' + dayList.length + '개</span></div>' +
+      (dayList.length
+        ? dayList.map(a => academyCardHTML(a, dayIsToday)).join('')
+        : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">🌈</div><div class="empty-desc">' + DAY_LABELS[selectedDay] + '요일에는 학원 일정이 없어요.</div></div>');
+
+    const weekOverview = '<div class="week-overview"><div class="wo-title">이번 주 한눈에</div>' +
+      WEEK_ORDER.map(k => {
+        const list = academies.filter(a => (a.days || []).includes(k)).slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+        if (!list.length) return '';
+        return '<div class="wo-row' + (k === todayKey ? ' today' : '') + '">' +
+          '<span class="wo-day">' + DAY_LABELS[k] + (k === todayKey ? ' <em>오늘</em>' : '') + '</span>' +
+          '<span class="wo-items">' + list.map(a => {
+            const ch = memberOf(a.child_id);
+            return '<span class="wo-item" style="--mc:' + escAttr(ch.color) + '">' + (a.time ? '<b>' + esc(fmtTime12(a.time)) + '</b> ' : '') + esc(ch.name) + ' · ' + esc(a.title) + '</span>';
+          }).join('') + '</span>' +
+        '</div>';
+      }).join('') + '</div>';
+
+    const academySection = '<section class="card edu-section">' +
+      '<div class="edu-section-head"><h3>🏫 학원 주간 스케줄</h3><button type="button" class="btn btn-primary btn-sm" data-action="add-academy">＋ 학원 추가</button></div>' +
+      dayStrip + dayDetail + weekOverview +
+    '</section>';
+
+    /* --- 전화영어 · 전화국어 --- */
+    const phones = state.phone_classes.filter(p => inFilter(p.child_id));
+    const todayPhones = phones.filter(p => (p.days || []).includes(todayKey)).slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+    const todayPhoneDone = todayPhones.filter(p => p.done_date === todayStr()).length;
+    const phoneSummary = todayPhones.length
+      ? '<div class="phone-today-banner"><strong>📞 오늘(' + DAY_LABELS[todayKey] + ') 전화수업 ' + todayPhones.length + '개 · ' + todayPhoneDone + '개 완료</strong>' +
+          '<div class="ptb-list">' + todayPhones.map(p => {
+            const ch = memberOf(p.child_id); const kd = phoneKindOf(p.kind); const done = p.done_date === todayStr();
+            return '<span class="ptb-item' + (done ? ' done' : '') + '">' + esc(ch.emoji) + ' ' + esc(ch.name) + ' ' + esc(kd.label) + ' ' + esc(p.time ? fmtTime12(p.time) : '') + ' ' + (done ? '✓' : '⏳') + '</span>';
+          }).join('') + '</div></div>'
+      : '<div class="phone-today-banner empty-today"><strong>📞 오늘(' + DAY_LABELS[todayKey] + ')은 전화수업이 없어요</strong><span class="muted"> 다음 수업 날을 기다려요!</span></div>';
+
+    const phoneCards = phones.length
+      ? phones.slice().sort((a, b) => {
+          const ia = state.family_members.findIndex(m => m.id === a.child_id);
+          const ib = state.family_members.findIndex(m => m.id === b.child_id);
+          return ((ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)) || String(a.time || '').localeCompare(String(b.time || ''));
+        }).map(phoneCardHTML).join('')
+      : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">📞</div><div class="empty-desc">등록된 전화수업이 없어요.</div></div>';
+
+    const phoneSection = '<section class="card edu-section">' +
+      '<div class="edu-section-head"><h3>📞 전화영어 · 전화국어</h3><button type="button" class="btn btn-primary btn-sm" data-action="add-phone">＋ 수업 추가</button></div>' +
+      phoneSummary + phoneCards +
+    '</section>';
+
+    /* --- 수학 진도표 --- */
+    const books = state.math_progress.filter(b => inFilter(b.child_id));
+    const mathSection = '<section class="card edu-section">' +
+      '<div class="edu-section-head"><h3>🧮 수학 진도표</h3><button type="button" class="btn btn-primary btn-sm" data-action="add-book">＋ 교재 추가</button></div>' +
+      (books.length
+        ? books.map(mathCardHTML).join('')
+        : '<div class="empty small"><div class="empty-emoji" aria-hidden="true">🧮</div><div class="empty-desc">등록된 수학 교재가 없어요. ‘＋ 교재 추가’로 시작해 보세요!</div></div>') +
+    '</section>';
+
+    dom.studyBody.innerHTML = '<div class="study-grid">' +
+      '<div class="study-col">' + academySection + phoneSection + '</div>' +
+      '<div class="study-col">' + mathSection + '</div>' +
+    '</div>';
+  }
+
+  function academyCardHTML(a, isToday) {
+    const ch = memberOf(a.child_id);
+    const tp = fmtTimeParts(a.time);
+    return '<div class="edu-card academy-card' + (isToday ? ' today' : '') + '" style="--mc:' + escAttr(ch.color) + '">' +
+      '<div class="edu-time">' + (a.time ? '<span>' + tp.ampm + '</span><strong>' + tp.hhmm + '</strong>' : '<strong>시간 미정</strong>') + '</div>' +
+      '<div class="edu-main">' +
+        '<div class="edu-title">' + esc(a.title) + '</div>' +
+        '<div class="edu-meta">' + childChipHTML(ch) + (a.memo ? ' <span class="edu-memo">' + esc(a.memo) + '</span>' : '') + '</div>' +
+      '</div>' +
+      '<div class="edu-actions">' +
+        '<button type="button" class="mini-btn" data-action="edit-academy" data-id="' + escAttr(a.id) + '" aria-label="학원 수정">✏️</button>' +
+        '<button type="button" class="mini-btn" data-action="delete-academy" data-id="' + escAttr(a.id) + '" aria-label="학원 삭제">🗑️</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function phoneCardHTML(p) {
+    const ch = memberOf(p.child_id);
+    const kd = phoneKindOf(p.kind);
+    const todayKey = todayDayKey();
+    const todayClass = (p.days || []).includes(todayKey);
+    const doneToday = p.done_date === todayStr();
+    const daysPills = WEEK_ORDER.map(k =>
+      '<span class="day-pill' + ((p.days || []).includes(k) ? ' on' : '') + (k === todayKey ? ' today' : '') + '">' + DAY_LABELS[k] + '</span>').join('');
+    return '<div class="edu-card phone-card' + (todayClass ? ' today' : '') + (doneToday ? ' done' : '') + '" style="--mc:' + escAttr(kd.color) + '">' +
+      '<div class="phone-left">' +
+        '<div class="phone-kind" style="background:' + hexToRgba(kd.color, 0.14) + ';color:' + darken(kd.color, 0.2) + '">' + kd.emoji + ' ' + kd.label + '</div>' +
+        '<div class="phone-days">' + daysPills + '</div>' +
+      '</div>' +
+      '<div class="edu-main">' +
+        '<div class="edu-title">' + (p.title ? esc(p.title) + ' ' : kd.label + ' ') + childChipHTML(ch) + '</div>' +
+        '<div class="edu-meta">🕒 ' + (p.time ? esc(fmtTime12(p.time)) : '시간 미정') + '</div>' +
+        (p.memo ? '<div class="edu-memo-line">📝 ' + esc(p.memo) + '</div>' : '') +
+      '</div>' +
+      '<div class="phone-right">' +
+        (todayClass
+          ? '<button type="button" class="phone-check-btn' + (doneToday ? ' done' : '') + '" data-action="toggle-phone-done" data-id="' + escAttr(p.id) + '" aria-pressed="' + (doneToday ? 'true' : 'false') + '">' + (doneToday ? '✓ 오늘 완료' : '오늘 완료 체크') + '</button>'
+          : '<span class="no-class">오늘 수업 없음</span>') +
+        '<div class="edu-actions">' +
+          '<button type="button" class="mini-btn" data-action="edit-phone" data-id="' + escAttr(p.id) + '" aria-label="전화수업 수정">✏️</button>' +
+          '<button type="button" class="mini-btn" data-action="delete-phone" data-id="' + escAttr(p.id) + '" aria-label="전화수업 삭제">🗑️</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function mathCardHTML(b) {
+    const ch = memberOf(b.child_id);
+    const st = mathStats(b);
+    const unitsHtml = st.units.length
+      ? st.units.map(u =>
+          '<li class="unit' + (u.done ? ' done' : '') + '">' +
+            '<button type="button" class="unit-check' + (u.done ? ' done' : '') + '" data-action="toggle-unit" data-book="' + escAttr(b.id) + '" data-unit="' + escAttr(u.id) + '" aria-pressed="' + (u.done ? 'true' : 'false') + '" aria-label="' + escAttr(u.title + (u.done ? ' 완료 취소' : ' 완료 체크')) + '">' + (u.done ? '✓' : '') + '</button>' +
+            '<span class="unit-title">' + esc(u.title) + '</span>' +
+            '<button type="button" class="mini-btn unit-del" data-action="delete-unit" data-book="' + escAttr(b.id) + '" data-unit="' + escAttr(u.id) + '" aria-label="단원 삭제" title="단원 삭제">✕</button>' +
+          '</li>').join('')
+      : '<li class="unit-empty">아직 단원이 없어요. 아래에 첫 단원을 추가해 보세요!</li>';
+
+    return '<div class="edu-card math-card" style="--mc:' + escAttr(ch.color) + '">' +
+      '<div class="math-head">' +
+        '<div class="edu-main">' +
+          '<div class="math-title">' + childChipHTML(ch) + ' <span>' + esc(b.book) + '</span></div>' +
+          '<div class="math-sub">' + st.done + '/' + st.total + ' 단원 완료 · <strong>' + st.pct + '%</strong></div>' +
+        '</div>' +
+        '<div class="edu-actions">' +
+          '<button type="button" class="mini-btn" data-action="edit-book" data-id="' + escAttr(b.id) + '" aria-label="교재 수정">✏️</button>' +
+          '<button type="button" class="mini-btn" data-action="delete-book" data-id="' + escAttr(b.id) + '" aria-label="교재 삭제">🗑️</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="progress math-progress"><span style="width:' + st.pct + '%"></span></div>' +
+      '<ul class="unit-list">' + unitsHtml + '</ul>' +
+      '<form class="unit-add-form" data-unit-form data-book="' + escAttr(b.id) + '" autocomplete="off">' +
+        '<input class="input" name="unitTitle" type="text" maxlength="40" placeholder="새 단원 이름 (예: 일차방정식)" aria-label="새 단원 이름">' +
+        '<button type="submit" class="btn btn-ghost btn-sm">＋ 단원 추가</button>' +
+      '</form>' +
+    '</div>';
+  }
+
+  function openAcademyModal(academy) {
+    const isEdit = !!academy;
+    const a = academy || { child_id: defaultChildId(), title: '', days: [ui.studyDay || todayDayKey()], time: '16:00', memo: '' };
+    const dayChips = WEEK_ORDER.map(k =>
+      '<label class="day-check"><input type="checkbox" name="days" value="' + k + '"' + ((a.days || []).includes(k) ? ' checked' : '') + '><span>' + DAY_LABELS[k] + '</span></label>').join('');
+    openFormModal({
+      title: isEdit ? '✏️ 학원 일정 수정' : '🏫 학원 일정 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<div class="field"><span class="field-label">아이</span><div class="chip-options">' + memberChipOptionsHTML('child_id', a.child_id, false) + '</div></div>' +
+        '<label class="field"><span class="field-label">과목 · 학원명</span><input class="input" name="title" type="text" maxlength="40" required placeholder="예: 수학 학원" value="' + escAttr(a.title) + '"></label>' +
+        '<div class="field"><span class="field-label">요일 (여러 개 선택 가능)</span><div class="day-checks">' + dayChips + '</div></div>' +
+        '<label class="field"><span class="field-label">시간</span><input class="input" name="time" type="time" value="' + escAttr(a.time || '') + '"></label>' +
+        '<label class="field"><span class="field-label">장소 · 픽업 메모 (선택)</span><input class="input" name="memo" type="text" maxlength="120" placeholder="예: 학원 버스 16:50 · 아빠 픽업" value="' + escAttr(a.memo || '') + '"></label>',
+      onSubmit: async (fd) => {
+        const title = String(fd.get('title') || '').trim();
+        if (!title) { toast('과목·학원명을 입력해 주세요.'); return false; }
+        const childId = String(fd.get('child_id') || '');
+        if (!childId) { toast('아이를 골라 주세요.'); return false; }
+        const formEl = dom.overlayRoot ? dom.overlayRoot.querySelector('#sheet-form') : document.getElementById('sheet-form');
+        const days = formEl ? $$('input[name="days"]:checked', formEl).map(el => el.value) : [];
+        if (!days.length) { toast('요일을 하나 이상 골라 주세요.'); return false; }
+        const row = {
+          child_id: childId, title: title.slice(0, 40),
+          days: sortDays(days), time: String(fd.get('time') || '').trim().slice(0, 5),
+          memo: String(fd.get('memo') || '').trim().slice(0, 120)
+        };
+        if (isEdit) await adapter.update('academy_schedules', a.id, row);
+        else await adapter.insert('academy_schedules', Object.assign({ created_at: nowISO() }, row));
+        ui.studyDay = row.days[0] || ui.studyDay;
+        renderAll();
+        toast(isEdit ? '학원 일정을 수정했어요.' : '학원 일정을 추가했어요! 🏫', 'success');
+      }
+    });
+  }
+
+  function openPhoneModal(phone) {
+    const isEdit = !!phone;
+    const p = phone || { child_id: defaultChildId(), kind: 'english', title: '', days: [ui.studyDay || todayDayKey()], time: '16:00', memo: '' };
+    const kindChips = PHONE_KINDS.map(k =>
+      '<label class="chip-option"><input type="radio" name="kind" value="' + k.id + '"' + (p.kind === k.id ? ' checked' : '') + '><span class="chip-face" style="--mc:' + k.color + '">' + k.emoji + ' ' + k.label + '</span></label>').join('');
+    const dayChips = WEEK_ORDER.map(k =>
+      '<label class="day-check"><input type="checkbox" name="days" value="' + k + '"' + ((p.days || []).includes(k) ? ' checked' : '') + '><span>' + DAY_LABELS[k] + '</span></label>').join('');
+    openFormModal({
+      title: isEdit ? '✏️ 전화수업 수정' : '📞 전화영어·전화국어 수업 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<div class="field"><span class="field-label">아이</span><div class="chip-options">' + memberChipOptionsHTML('child_id', p.child_id, false) + '</div></div>' +
+        '<div class="field"><span class="field-label">수업 종류</span><div class="chip-options">' + kindChips + '</div></div>' +
+        '<label class="field"><span class="field-label">수업 이름 (선택)</span><input class="input" name="title" type="text" maxlength="40" placeholder="예: 첫걸음 전화영어 (비워 두면 종류 이름으로 표시)" value="' + escAttr(p.title || '') + '"></label>' +
+        '<div class="field"><span class="field-label">요일 (여러 개 선택 가능)</span><div class="day-checks">' + dayChips + '</div></div>' +
+        '<label class="field"><span class="field-label">시간</span><input class="input" name="time" type="time" value="' + escAttr(p.time || '') + '"></label>' +
+        '<label class="field"><span class="field-label">메모 (숙제 · 복습 한 줄)</span><input class="input" name="memo" type="text" maxlength="100" placeholder="예: 단어 10개 복습하기" value="' + escAttr(p.memo || '') + '"></label>',
+      onSubmit: async (fd) => {
+        const childId = String(fd.get('child_id') || '');
+        if (!childId) { toast('아이를 골라 주세요.'); return false; }
+        const kind = String(fd.get('kind') || 'english');
+        const formEl = document.getElementById('sheet-form');
+        const days = formEl ? $$('input[name="days"]:checked', formEl).map(el => el.value) : [];
+        if (!days.length) { toast('요일을 하나 이상 골라 주세요.'); return false; }
+        const row = {
+          child_id: childId, kind: PHONE_KIND_MAP[kind] ? kind : 'other',
+          title: String(fd.get('title') || '').trim().slice(0, 40),
+          days: sortDays(days), time: String(fd.get('time') || '').trim().slice(0, 5),
+          memo: String(fd.get('memo') || '').trim().slice(0, 100)
+        };
+        if (isEdit) await adapter.update('phone_classes', p.id, row);
+        else await adapter.insert('phone_classes', Object.assign({ done_date: null, created_at: nowISO() }, row));
+        renderAll();
+        toast(isEdit ? '전화수업을 수정했어요.' : '전화수업을 추가했어요! 📞', 'success');
+      }
+    });
+  }
+
+  function openBookModal(book) {
+    const isEdit = !!book;
+    const b = book || { child_id: defaultChildId(), book: '' };
+    openFormModal({
+      title: isEdit ? '✏️ 수학 교재 수정' : '🧮 수학 교재 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<div class="field"><span class="field-label">아이</span><div class="chip-options">' + memberChipOptionsHTML('child_id', b.child_id, false) + '</div></div>' +
+        '<label class="field"><span class="field-label">교재 · 과정명</span><input class="input" name="book" type="text" maxlength="50" required placeholder="예: 중1 수학 (1학기)" value="' + escAttr(b.book) + '"></label>' +
+        '<p class="hint small">교재를 만든 뒤 카드에서 단원을 하나씩 추가하고 완료 체크할 수 있어요.</p>',
+      onSubmit: async (fd) => {
+        const bookName = String(fd.get('book') || '').trim();
+        if (!bookName) { toast('교재·과정명을 입력해 주세요.'); return false; }
+        const childId = String(fd.get('child_id') || '');
+        if (!childId) { toast('아이를 골라 주세요.'); return false; }
+        const row = { child_id: childId, book: bookName.slice(0, 50) };
+        if (isEdit) await adapter.update('math_progress', b.id, row);
+        else await adapter.insert('math_progress', Object.assign({ units: [], created_at: nowISO() }, row));
+        renderAll();
+        toast(isEdit ? '교재를 수정했어요.' : '교재를 추가했어요! 이제 단원을 추가해 보세요 🧮', 'success');
+      }
+    });
+  }
+
+  async function toggleUnit(bookId, unitId) {
+    const book = state.math_progress.find(b => b.id === bookId);
+    if (!book) return;
+    const units = (Array.isArray(book.units) ? book.units : []).map(u => u.id === unitId ? Object.assign({}, u, { done: !u.done }) : u);
+    await adapter.update('math_progress', bookId, { units: units });
+    renderAll();
+    if (units.length && units.every(u => u.done)) toast('🎉 교재 한 권 완주! 정말 대단해요!', 'success');
+  }
+  async function deleteUnit(bookId, unitId) {
+    const book = state.math_progress.find(b => b.id === bookId);
+    if (!book) return;
+    const unit = (book.units || []).find(u => u.id === unitId);
+    const ok = await uiConfirm({ title: '단원 삭제', message: '「' + (unit ? unit.title : '이 단원') + '」을(를) 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    const units = (book.units || []).filter(u => u.id !== unitId);
+    await adapter.update('math_progress', bookId, { units: units });
+    renderAll();
+    toast('단원을 삭제했어요.');
+  }
+  async function deleteBook(bookId) {
+    const book = state.math_progress.find(b => b.id === bookId);
+    if (!book) return;
+    const ok = await uiConfirm({ title: '교재 삭제', message: '「' + book.book + '」 교재와 단원 목록을 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('math_progress', bookId);
+    renderAll();
+    toast('교재를 삭제했어요.');
+  }
+  async function deleteAcademy(id) {
+    const ok = await uiConfirm({ title: '학원 일정 삭제', message: '이 학원 일정을 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('academy_schedules', id);
+    renderAll();
+    toast('학원 일정을 삭제했어요.');
+  }
+  async function deletePhone(id) {
+    const ok = await uiConfirm({ title: '전화수업 삭제', message: '이 전화수업을 삭제할까요?', confirmText: '삭제', danger: true });
+    if (!ok) return;
+    await adapter.remove('phone_classes', id);
+    renderAll();
+    toast('전화수업을 삭제했어요.');
+  }
+  async function togglePhoneDone(id) {
+    const p = state.phone_classes.find(x => x.id === id);
+    if (!p) return;
+    const todayKey = todayDayKey();
+    if (!(p.days || []).includes(todayKey)) { toast('오늘은 이 수업이 있는 날이 아니에요.'); return; }
+    const wasDone = p.done_date === todayStr();
+    await adapter.update('phone_classes', id, { done_date: wasDone ? null : todayStr() });
+    renderAll();
+    if (!wasDone) {
+      const ch = memberOf(p.child_id);
+      const kd = phoneKindOf(p.kind);
+      const todayList = state.phone_classes.filter(x => (x.days || []).includes(todayKey) && (ui.studyFilter === 'all' || x.child_id === ui.studyFilter));
+      if (todayList.length && todayList.every(x => x.done_date === todayStr())) toast('🎉 오늘 전화수업 모두 완료! 최고예요!', 'success');
+      else toast(ch.emoji + ' ' + ch.name + ' ' + kd.label + ' 오늘 완료! 👍', 'success');
+    }
+  }
+
+  /* ===================================================================
+     16. 우리 집 AI (채팅 · 음성 입력 · TTS · 로컬 데모)
+     =================================================================== */
+  function isLocalDevEnv() {
+    try {
+      if (location.protocol === 'file:') return true;
+      const h = location.hostname;
+      return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+    } catch (e) { return true; }
+  }
+  function isTtsSupported() {
+    return typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance !== 'undefined';
+  }
+  function pickKoreanVoice() {
+    try {
+      const voices = window.speechSynthesis.getVoices() || [];
+      return voices.find(v => /^ko([-_]|$)/i.test(v.lang)) || voices.find(v => /Korean|한국/i.test(v.name)) || null;
+    } catch (e) { return null; }
+  }
+  function speakText(text) {
+    if (!isTtsSupported() || !aiTtsOn) return;
+    try {
+      window.speechSynthesis.cancel();
+      const clean = String(text || '').replace(/[*#`_>]/g, '').replace(/\n+/g, '. ').slice(0, 900);
+      if (!clean.trim()) return;
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = 'ko-KR';
+      const v = pickKoreanVoice();
+      if (v) u.voice = v;
+      u.rate = 1.0;
+      u.pitch = 1.05;
+      u.onstart = () => { ui.speaking = true; renderAIControls(); };
+      u.onend = () => { ui.speaking = false; currentUtterance = null; renderAIControls(); };
+      u.onerror = () => { ui.speaking = false; currentUtterance = null; renderAIControls(); };
+      currentUtterance = u;
+      ui.speaking = true;
+      renderAIControls();
+      window.speechSynthesis.speak(u);
+    } catch (e) {
+      console.warn('TTS error', e);
+      ui.speaking = false;
+      renderAIControls();
+    }
+  }
+  function stopSpeaking() {
+    try { if (isTtsSupported()) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    ui.speaking = false;
+    currentUtterance = null;
+    renderAIControls();
+  }
+
+  function aiMessageHTML(m) {
+    if (m.role === 'user') {
+      return '<div class="ai-msg user"><div class="ai-bubble user-bubble">' + esc(m.content) + '</div></div>';
+    }
+    const tag = m.source === 'gemini' ? '✨ Gemini' : (m.source === 'demo' ? '🤖 체험 모드 데모' : '');
+    return '<div class="ai-msg ai">' +
+      '<div class="ai-avatar" aria-hidden="true">🤖</div>' +
+      '<div class="ai-msg-body">' +
+        '<div class="ai-bubble ai-bubble-a">' + esc(m.content) + '</div>' +
+        ((tag || m.note)
+          ? '<div class="ai-meta">' +
+              (tag ? '<span class="ai-tag ' + escAttr(m.source || '') + '">' + tag + '</span>' : '') +
+              (m.note ? '<span class="ai-note">' + esc(m.note) + '</span>' : '') +
+            '</div>'
+          : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderAIControls() {
+    if (!dom.aiBadge) return;
+    let badge = '🤖 가족 데이터 연결됨';
+    if (ui.aiServerMode === 'gemini') badge = '✨ Gemini 연결됨';
+    else if (ui.aiServerMode === 'demo') badge = '🟠 체험(데모) 모드';
+    dom.aiBadge.textContent = badge;
+    dom.aiBadge.className = 'ai-badge ' + (ui.aiServerMode || '');
+
+    dom.aiTtsToggle.classList.toggle('on', aiTtsOn);
+    dom.aiTtsToggle.setAttribute('aria-pressed', aiTtsOn ? 'true' : 'false');
+    dom.aiTtsToggle.textContent = aiTtsOn ? '🔊 읽어주기 ON' : '🔇 읽어주기 OFF';
+    dom.aiStopTts.hidden = !ui.speaking;
+
+    const hints = [];
+    if (!speechSupported) hints.push('🎤 이 브라우저는 음성 인식을 지원하지 않아요. (PC는 Chrome·Edge 최신, 아이폰은 Safari 최신에서 마이크 버튼을 쓸 수 있어요)');
+    if (!isTtsSupported()) hints.push('🔊 이 브라우저는 음성 읽어주기를 지원하지 않아요.');
+    dom.aiHint.hidden = hints.length === 0;
+    dom.aiHint.innerHTML = hints.map(h => '<span>' + esc(h) + '</span>').join('');
+
+    dom.aiMic.classList.toggle('listening', listening);
+    dom.aiMic.textContent = listening ? '⏹' : '🎤';
+    dom.aiMic.setAttribute('aria-label', listening ? '음성 인식 멈추기' : '마이크로 말해서 보내기');
+    dom.aiSend.disabled = aiBusy;
+  }
+
+  function scrollAIMessages() {
+    if (!dom.aiMessages) return;
+    dom.aiMessages.scrollTop = dom.aiMessages.scrollHeight;
+  }
+
+  function renderAI() {
+    if (!dom.aiMessages) return;
+    dom.aiChips.innerHTML = AI_QUICK.map(q =>
+      '<button type="button" class="ai-chip" data-action="ai-chip" data-q="' + escAttr(q) + '">' + esc(q) + '</button>').join('');
+
+    const el = dom.aiMessages;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (!aiMessages.length) {
+      el.innerHTML = '<div class="ai-empty">' +
+        '<div class="empty-emoji" aria-hidden="true">🤖</div>' +
+        '<div class="empty-title">우리 집 AI에게 물어보세요!</div>' +
+        '<div class="empty-desc">일정·할 일·식당 투표·게임 보드·유튜브 수익화·학습 데이터를 함께 보고 답해요.<br>아래 추천 질문을 눌러도 되고, 🎤 마이크 버튼을 눌러 말해도 돼요!</div>' +
+      '</div>';
+    } else {
+      el.innerHTML = aiMessages.map(aiMessageHTML).join('') +
+        (aiBusy
+          ? '<div class="ai-msg ai pending"><div class="ai-avatar" aria-hidden="true">🤖</div><div class="ai-bubble ai-bubble-a typing"><span></span><span></span><span></span></div></div>'
+          : '');
+      if (nearBottom || aiBusy) requestAnimationFrame(scrollAIMessages);
+    }
+    renderAIControls();
+  }
+
+  function aiChatForApi() {
+    return aiMessages.slice(-12).filter(m => m && typeof m.content === 'string' && m.content.trim()).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+  }
+
+  async function sendAIMessage(textArg) {
+    if (aiBusy) { toast('앞의 답변을 기다리는 중이에요. 잠시만요!'); return; }
+    const text = String(textArg != null ? textArg : (dom.aiInput ? dom.aiInput.value : '')).trim();
+    if (!text) return;
+    if (!getCurrentMember()) { openMemberPicker(); return; }
+    if (textArg == null && dom.aiInput) { dom.aiInput.value = ''; autoGrow(dom.aiInput, 110); }
+    stopSpeaking();
+
+    aiMessages.push({ role: 'user', content: text.slice(0, 600) });
+    aiBusy = true;
+    saveAiChat();
+    renderAI();
+    scrollAIMessages();
+
+    let reply = null, source = 'demo', note = '';
+    const localEnv = isLocalDevEnv();
+    if (!localEnv) {
+      try {
+        const payload = {
+          messages: aiChatForApi(),
+          context: buildFamilyContext(),
+          today: todayStr()
+        };
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        if (res.ok && data && typeof data.reply === 'string' && data.reply.trim()) {
+          reply = data.reply.trim();
+          source = 'gemini';
+          ui.aiServerMode = 'gemini';
+        } else {
+          const reason = data && data.error ? data.error : ('HTTP ' + res.status);
+          note = '⚠️ 서버 AI: ' + String(reason).slice(0, 120);
+        }
+      } catch (err) {
+        console.warn('AI server fetch failed', err);
+      }
+    }
+    if (!reply) {
+      await wait(localEnv ? 450 : 300);
+      reply = buildDemoReply(text);
+      source = 'demo';
+      if (ui.aiServerMode !== 'gemini' || localEnv) ui.aiServerMode = 'demo';
+      if (!localEnv) note = (note ? note + ' · ' : '') + '서버 AI에 연결되지 않아 가족 데이터로 계산한 체험 모드 답변이에요.';
+    }
+    aiBusy = false;
+    aiMessages.push({ role: 'assistant', content: reply, source: source, note: note || undefined });
+    saveAiChat();
+    renderAI();
+    scrollAIMessages();
+    if (aiTtsOn) speakText(reply);
+  }
+
+  /* ---------- 체험(데모) 모드 답변 ---------- */
+  function buildDemoReply(text) {
+    const q = String(text || '').toLowerCase();
+    const has = function () { for (let i = 0; i < arguments.length; i++) { if (q.indexOf(arguments[i]) !== -1) return true; } return false; };
+    const t = todayStr();
+    const todayKey = todayDayKey();
+    const dLabel = DAY_LABELS[todayKey];
+
+    if (has('안녕', '반가', '누구니', '누구야', '뭐 할 수', '도와줘')) {
+      const m = getCurrentMember();
+      return (m ? m.emoji + ' ' + m.name + ', 안녕하세요! ' : '안녕하세요! ') +
+        '오늘은 ' + fmtKoreanDate(t) + '이에요.\n' +
+        '저는 우리 집 일정·할 일·식당 투표·게임 보드·유튜브 수익화·학습 데이터를 보고 답해 주는 가족 도우미예요.\n' +
+        '“수익화 제일 가까운 채널?” “오늘 할 일 정리” “식당 후보 골라줘” “첫째 수학 진도?” “오늘 애들 학원 몇 시야?” 처럼 물어보세요!';
+    }
+
+    if (has('유튜브', '수익화', '구독자', '채널', '유튜버', '쇼츠')) {
+      const totals = computeYtTotals();
+      if (!totals.channels) return '아직 등록된 유튜브 채널이 없어요. 📺 유튜브 탭의 ‘＋ 채널 추가’로 시작해 보세요!';
+      const lines = ['📺 가족 채널은 모두 ' + totals.channels + '개, 구독자 합계 ' + fmtNum(totals.subscribers) + '명이에요.'];
+      const items = state.youtube_channels.map(c => ({ c: c, p: computeYtProgress(c) }));
+      const achieved = items.filter(x => x.p.achievedStage > 0);
+      if (achieved.length) {
+        lines.push('• 이미 수익화 달성: ' + achieved.map(x => x.c.name + '(' + memberOf(x.c.owner_id).name + ', ' + x.p.achievedStage + '단계' + (x.p.achievedStage === 2 ? '·광고 수익' : '') + ')').join(', '));
+      }
+      const close = findClosestYtChannel();
+      if (close) {
+        const c = close.item.c, st = close.target === 1 ? close.item.p.stage1 : close.item.p.stage2;
+        const owner = memberOf(c.owner_id);
+        if (!close.allDone) {
+          lines.push('• 수익화에 제일 가까운 채널은 ' + owner.emoji + ' ' + owner.name + '의 「' + c.name + '」이에요!');
+          lines.push('  - ' + close.target + '단계까지 ' + st.percent + '% (' + (st.basis === 'shorts' ? '쇼츠 조회수' : '시청시간') + ' 기준이 더 가까워요)');
+          lines.push('  - 남은 것: ' + ytRemainingText(st, close.target === 1));
+        } else {
+          lines.push('• 모든 채널이 2단계 수익화까지 달성했어요! 🏆');
+        }
+        const others = items.filter(x => !close || x.c.id !== close.item.c.id);
+        if (others.length) {
+          lines.push('• 다른 채널: ' + others.map(x => x.c.name + ' ' + (x.p.achievedStage === 0 ? '1단계 ' + x.p.stage1.percent + '%' : x.p.achievedStage + '단계 달성')).join(' · '));
+        }
+      }
+      lines.push('💡 시청시간·쇼츠 조회수·업로드는 YouTube Studio에서 확인해 유튜브 탭의 ⚡ 빠른 수정으로 넣어 주세요.');
+      return lines.join('\n');
+    }
+
+    if (has('수학', '진도', '교재', '단원')) {
+      let books = state.math_progress.map(b => ({ b: b, child: memberOf(b.child_id), st: mathStats(b) }));
+      if (!books.length) return '수학 진도표가 아직 비어 있어요. 📚 학습 탭의 ‘＋ 교재 추가’로 시작해 보세요!';
+      const askedChild = state.family_members.find(m => q.indexOf(m.name.toLowerCase()) !== -1);
+      if (askedChild) books = books.filter(x => x.b.child_id === askedChild.id);
+      if (!books.length) return askedChild.emoji + ' ' + askedChild.name + '의 수학 진도표는 아직 없어요. 학습 탭에서 교재를 추가해 주세요!';
+      const lines = ['🧮 ' + (askedChild ? askedChild.emoji + ' ' + askedChild.name + '의 ' : '가족 ') + '수학 진도 현황이에요.'];
+      books.forEach(x => {
+        lines.push('• ' + x.child.emoji + ' ' + x.child.name + ' — 「' + x.b.book + '」 ' + x.st.done + '/' + x.st.total + '단원 완료 (' + x.st.pct + '%)');
+        if (askedChild && x.st.units.length) {
+          lines.push('  - 단원: ' + x.st.units.map(u => (u.done ? '✓ ' : '○ ') + u.title).join(', '));
+        }
+        lines.push('  - ' + (x.st.next ? '다음 단원: ' + x.st.next.title : '모든 단원을 끝냈어요! 🎉'));
+      });
+      return lines.join('\n');
+    }
+
+    if (has('전화')) {
+      const todayClasses = state.phone_classes.filter(p => (p.days || []).includes(todayKey)).slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+      if (!todayClasses.length) {
+        return '📞 오늘(' + dLabel + '요일)은 전화수업이 없는 날이에요.\n등록된 전화수업: ' +
+          (state.phone_classes.length ? state.phone_classes.map(p => memberOf(p.child_id).name + ' ' + phoneKindOf(p.kind).label + '(' + sortDays(p.days).map(k => DAY_LABELS[k]).join('·') + ')').join(', ') : '아직 없음');
+      }
+      const lines = ['📞 오늘(' + dLabel + '요일) 전화수업은 ' + todayClasses.length + '개예요.'];
+      todayClasses.forEach(p => {
+        const ch = memberOf(p.child_id); const kd = phoneKindOf(p.kind); const done = p.done_date === t;
+        lines.push('• ' + (p.time ? fmtTime12(p.time) + ' ' : '') + ch.emoji + ' ' + ch.name + ' ' + kd.label + (p.title ? ' (' + p.title + ')' : '') + ' — ' + (done ? '오늘 완료 ✓' : '아직 안 했어요') + (p.memo ? ' · 메모: ' + p.memo : ''));
+      });
+      return lines.join('\n');
+    }
+
+    if (has('학원', '몇 시', '시간표', '스케줄')) {
+      const todayList = state.academy_schedules.filter(a => (a.days || []).includes(todayKey)).slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+      const phoneToday = state.phone_classes.filter(p => (p.days || []).includes(todayKey)).slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+      if (todayList.length || phoneToday.length) {
+        const lines = ['🏫 오늘(' + dLabel + '요일) 아이들 일정이에요.'];
+        todayList.forEach(a => {
+          const ch = memberOf(a.child_id);
+          lines.push('• ' + (a.time ? fmtTime12(a.time) + ' ' : '') + ch.emoji + ' ' + ch.name + ' — ' + a.title + (a.memo ? ' (' + a.memo + ')' : ''));
+        });
+        phoneToday.forEach(p => {
+          const ch = memberOf(p.child_id); const kd = phoneKindOf(p.kind); const done = p.done_date === t;
+          lines.push('• ' + (p.time ? fmtTime12(p.time) + ' ' : '') + ch.emoji + ' ' + ch.name + ' — ' + (p.title || kd.label) + (done ? ' ✓ 완료' : ''));
+        });
+        return lines.join('\n');
+      }
+      // 오늘 없으면 다음 학원 있는 날 찾기
+      for (let i = 1; i <= 7; i++) {
+        const d = new Date(); d.setDate(d.getDate() + i);
+        const k = dayKeyOfDate(d);
+        const list = state.academy_schedules.filter(a => (a.days || []).includes(k)).slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+        if (list.length) {
+          return '🏫 오늘(' + dLabel + '요일)은 학원이 없어요.\n다음 학원(' + DAY_LABELS[k] + '요일): ' + list.map(a => fmtTime12(a.time) + ' ' + memberOf(a.child_id).name + ' ' + a.title).join(', ');
+        }
+      }
+      return '🏫 등록된 학원 일정이 아직 없어요. 📚 학습 탭에서 추가해 보세요!';
+    }
+
+    if (has('할 일', '할일', '심부름', '집안일', '청소')) {
+      const list = state.chores.filter(c => c.due_date === t);
+      if (!list.length) return '✅ 오늘 할 일은 아직 없어요. 할 일 탭의 ‘＋ 할 일’로 추가해 보세요!';
+      const done = list.filter(c => c.done).length;
+      const lines = ['✅ 오늘 할 일은 ' + list.length + '개, 그중 ' + done + '개 완료했어요.'];
+      list.forEach(c => {
+        const a = c.assignee_id ? memberOf(c.assignee_id) : null;
+        lines.push('• ' + (c.done ? '✓' : '○') + ' ' + c.title + ' — ' + (a ? a.emoji + ' ' + a.name : '담당자 미정') + (c.done ? ' (완료)' : ''));
+      });
+      if (done < list.length) lines.push('남은 일은 할 일 탭의 🎲 랜덤 뽑기로 담당자를 새로 정할 수도 있어요!');
+      else lines.push('오늘 할 일을 모두 끝냈어요! 🎉');
+      return lines.join('\n');
+    }
+
+    if (has('식당', '투표', '메뉴', '뭐 먹', '저녁', '점심', '배달')) {
+      const open = state.restaurant_polls.filter(p => p.status !== 'closed');
+      const lines = [];
+      if (open.length) {
+        open.forEach(p => {
+          const st = pollStats(p.id);
+          const sorted = st.opts.slice().sort((a, b) => (st.counts[b.id] - st.counts[a.id]) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+          lines.push('🍽️ 「' + p.title + '」 — 지금 ' + st.total + '표가 모였어요.');
+          sorted.forEach((o, i) => {
+            const medal = st.counts[o.id] > 0 ? (i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : '') : '';
+            lines.push('• ' + medal + o.name + ' ' + (st.counts[o.id] || 0) + '표' + (o.menu ? ' (' + o.menu + ')' : ''));
+          });
+          const votedIds = new Set(st.votes.map(v => v.voter_id));
+          const notVoted = state.family_members.filter(m => !votedIds.has(m.id));
+          if (sorted.length) {
+            const top = sorted.filter(o => (st.counts[o.id] || 0) === (st.counts[sorted[0].id] || 0)).map(o => o.name);
+            if (st.total === 0) lines.push('아직 표가 없어서 첫 후보인 「' + sorted[0].name + '」을(를) 추천해요!');
+            else if (top.length > 1) lines.push('지금은 ' + top.join(' · ') + '이(가) ' + (st.counts[sorted[0].id] || 0) + '표로 공동 1위예요!');
+            else lines.push('지금 1위는 「' + top[0] + '」 (' + (st.counts[sorted[0].id] || 0) + '표)!');
+          }
+          if (notVoted.length) lines.push('아직 투표 전: ' + notVoted.map(m => m.emoji + ' ' + m.name).join(', ') + ' — 한 표가 결과를 바꿀 수 있어요!');
+        });
+      } else {
+        lines.push('🍽️ 진행 중인 식당 투표가 없어요. 투표 탭에서 ‘＋ 새 투표’로 만들어 보세요!');
+      }
+      const closed = state.restaurant_polls.filter(p => p.status === 'closed').slice(-1)[0];
+      if (closed) {
+        const w = pollWinnerInfo(closed.id);
+        if (w.winners.length) lines.push('🗂️ 지난 투표 「' + closed.title + '」 당첨: ' + w.winners.map(o => o.name).join(' · ') + ' (' + w.max + '표)');
+      }
+      return lines.join('\n');
+    }
+
+    if (has('게임', '아이디어', '보드')) {
+      const total = state.game_tasks.length;
+      const c = { idea: 0, making: 0, test: 0, done: 0 };
+      state.game_tasks.forEach(g => { if (c[g.status] !== undefined) c[g.status] += 1; });
+      if (!total) return '🎮 게임 보드가 비어 있어요. 게임 탭의 ‘＋ 새 아이디어’로 첫 아이디어를 올려 보세요!';
+      const lines = ['🎮 게임 보드에는 모두 ' + total + '개가 있어요. (완성 ' + c.done + '개 · 진행 중 ' + (total - c.done) + '개)'];
+      STATUSES.forEach(st => {
+        const list = state.game_tasks.filter(g => g.status === st.id);
+        if (list.length) lines.push(st.emoji + ' ' + st.label + ': ' + list.map(g => g.title + (g.assignee_id ? '(' + memberOf(g.assignee_id).name + ')' : '')).join(', '));
+      });
+      if (has('추천', '새로', '뭐 만들', '아이디어')) {
+        lines.push('예시 아이디어를 몇 개 더 제안해요:');
+        lines.push('• 🏃 달리기 게임 — 점프하며 장애물을 피하고 최고 점수에 도전!');
+        lines.push('• 🧩 가족 초성 퀴즈 — 가족 이름·좋아하는 음식 초성 맞히기');
+        lines.push('• 🐱 냥발 잡기 — 움직이는 고양이 발을 잡아 점수를 얻어요');
+      } else {
+        lines.push('카드의 ‘다음 단계 →’ 버튼으로 상태를 옮길 수 있어요!');
+      }
+      return lines.join('\n');
+    }
+
+    if (has('일정', '약속', '행사', '언제')) {
+      const todayList = eventsOnDate(t);
+      const upcoming = state.events.filter(e => e.date > t).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.time || '').localeCompare(String(b.time || ''))).slice(0, 4);
+      const lines = ['📅 오늘은 ' + fmtKoreanDate(t) + '이에요.'];
+      if (todayList.length) todayList.forEach(e => lines.push('• 오늘 ' + (e.time ? fmtTime12(e.time) + ' ' : '') + e.title + (e.memo ? ' (' + e.memo + ')' : '')));
+      else lines.push('• 오늘은 따로 일정이 없어요.');
+      if (upcoming.length) {
+        lines.push('다가오는 일정:');
+        upcoming.forEach(e => lines.push('• ' + fmtKoreanDate(e.date) + ' ' + (e.time ? fmtTime12(e.time) + ' ' : '') + e.title));
+      }
+      return lines.join('\n');
+    }
+
+    /* 기본: 오늘의 우리 집 요약 */
+    const lines = ['오늘은 ' + fmtKoreanDate(t) + '이에요.'];
+    const todayEvents = eventsOnDate(t);
+    lines.push('📅 ' + (todayEvents.length ? '오늘 일정: ' + todayEvents.map(e => (e.time ? fmtTime12(e.time) + ' ' : '') + e.title).join(', ') : '오늘은 일정이 없어요.'));
+    const chores = state.chores.filter(c => c.due_date === t);
+    lines.push('✅ 오늘 할 일: ' + (chores.length ? chores.filter(c => c.done).length + '/' + chores.length + '개 완료' : '아직 없음'));
+    const openPoll = state.restaurant_polls.find(p => p.status !== 'closed');
+    if (openPoll) {
+      const w = pollWinnerInfo(openPoll.id);
+      const sorted = w.st.opts.slice().sort((a, b) => (w.st.counts[b.id] - w.st.counts[a.id]));
+      lines.push('🍽️ 식당 투표 「' + openPoll.title + '」: ' + (sorted.length ? (w.st.total ? '1위 ' + sorted[0].name + ' (' + (w.st.counts[sorted[0].id] || 0) + '표)' : '아직 표 없음') : '후보 없음'));
+    }
+    const close = findClosestYtChannel();
+    if (close && !close.allDone) {
+      const c = close.item.c; const st = close.target === 1 ? close.item.p.stage1 : close.item.p.stage2;
+      lines.push('📺 수익화에 제일 가까운 채널: ' + c.name + ' (' + close.target + '단계 ' + st.percent + '%, 남은 것: ' + ytRemainingText(st, close.target === 1) + ')');
+    }
+    const academyToday = state.academy_schedules.filter(a => (a.days || []).includes(todayKey));
+    lines.push('🏫 오늘 학원: ' + (academyToday.length ? academyToday.map(a => memberOf(a.child_id).name + ' ' + a.title + ' ' + fmtTime12(a.time)).join(', ') : '없음'));
+    lines.push('');
+    lines.push('“수익화 제일 가까운 채널?” “오늘 할 일 정리” “식당 후보 골라줘” “첫째 수학 진도?” “오늘 애들 학원 몇 시야?” 처럼 물어보세요!');
+    return lines.join('\n');
+  }
+
+  /* ---------- 음성 입력 (SpeechRecognition) ---------- */
+  function toggleVoiceInput() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      toast('이 브라우저는 음성 인식을 지원하지 않아요. PC는 Chrome·Edge 최신, 아이폰은 Safari 최신에서 마이크 버튼을 쓸 수 있어요.', 'long');
+      return;
+    }
+    if (listening && recognition) {
+      try { recognition.stop(); } catch (e) { /* ignore */ }
+      return;
+    }
+    if (aiBusy) { toast('앞의 답변을 기다리는 중이에요. 잠시 후 다시 눌러 주세요.'); return; }
+    try { recognition = new SR(); } catch (e) { toast('음성 인식을 시작하지 못했어요.', 'error'); return; }
+    recognition.lang = 'ko-KR';
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    speechTextBuffer = '';
+    lastHeardText = '';
+
+    recognition.onstart = () => { listening = true; renderAIControls(); };
+    recognition.onresult = (ev) => {
+      let finalText = '';
+      let interimText = '';
+      try {
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          if (res.isFinal) finalText += res[0].transcript; else interimText += res[0].transcript;
+        }
+      } catch (e) { /* ignore */ }
+      if (finalText) speechTextBuffer += finalText;
+      if (interimText) lastHeardText = interimText;
+      const preview = (speechTextBuffer + interimText).trim();
+      if (dom.aiInput) { dom.aiInput.value = preview; autoGrow(dom.aiInput, 110); }
+    };
+    recognition.onerror = (ev) => {
+      listening = false;
+      renderAIControls();
+      const code = ev && ev.error;
+      if (code === 'not-allowed' || code === 'service-not-allowed') toast('마이크 권한을 허용해 주세요. (주소창 옆 마이크 아이콘에서 허용)', 'long');
+      else if (code === 'no-speech') toast('잘 안 들렸어요. 마이크 버튼을 다시 눌러 말해 주세요.');
+      else if (code === 'audio-capture') toast('마이크를 찾지 못했어요. 기기 마이크를 확인해 주세요.');
+      else if (code !== 'aborted') toast('음성 인식에 문제가 생겼어요: ' + code);
+      speechTextBuffer = '';
+      lastHeardText = '';
+    };
+    recognition.onend = () => {
+      listening = false;
+      renderAIControls();
+      const heard = (speechTextBuffer || lastHeardText || '').trim();
+      speechTextBuffer = '';
+      lastHeardText = '';
+      if (heard) {
+        if (dom.aiInput) { dom.aiInput.value = ''; autoGrow(dom.aiInput, 110); }
+        // ★ 말이 끝나면 버튼을 누를 필요 없이 자동으로 전송!
+        sendAIMessage(heard);
+      } else if (dom.aiInput) {
+        dom.aiInput.value = '';
+        autoGrow(dom.aiInput, 110);
+      }
+    };
+    try {
+      recognition.start();
+      toast('🎤 듣고 있어요. 말씀하세요! (말이 끝나면 자동으로 전송돼요)');
+    } catch (e) {
+      toast('음성 인식을 시작하지 못했어요.', 'error');
+    }
+  }
+
+  function toggleTTS() {
+    aiTtsOn = !aiTtsOn;
+    settings.ttsOn = aiTtsOn;
+    saveSettings();
+    if (!aiTtsOn) stopSpeaking();
+    renderAIControls();
+    toast(aiTtsOn ? '🔊 답변 읽어주기를 켰어요.' : '🔇 답변 읽어주기를 껐어요.');
+  }
+
+  async function clearAiChat() {
+    const ok = await uiConfirm({ title: 'AI 대화 지우기', message: '이 기기에 저장된 AI 대화 기록을 지울까요?', confirmText: '지우기' });
+    if (!ok) return;
+    aiMessages = [];
+    saveAiChat();
+    stopSpeaking();
+    renderAI();
+    toast('AI 대화를 지웠어요.');
+  }
+
+  /* ===================================================================
+     17. 설정 · 가족 구성원 관리 · 데이터 관리 · 잠금
+     =================================================================== */
+  function renderSettings() {
+    const cur = settings.currentMemberId;
+    let modeBox;
+    if (mode === 'cloud') {
+      const stTxt = connectionStatus === 'online' ? '실시간 연결됨 🟢' : connectionStatus === 'error' ? '실시간 연결이 불안정해요 🟠' : '연결 확인 중…';
+      modeBox = '<div class="mode-box cloud"><strong>☁️ Supabase 실시간 모드 · ' + stTxt + '</strong>' +
+        '<p>가족 코드: <code>' + esc(FAMILY_CODE) + '</code> · 가족 모두가 같은 데이터를 실시간으로 함께 봐요.</p></div>';
+    } else {
+      modeBox = '<div class="mode-box"><strong>🟠 로컬 체험 모드</strong>' +
+        '<p>지금은 <strong>이 기기의 브라우저</strong>에만 저장돼요. 가족 각자의 폰·태블릿에서 같이 쓰려면 <code>config.js</code>에 Supabase를 연결하세요. 방법은 <code>DEPLOY_GUIDE.md</code>에 있어요.</p></div>';
+    }
+    const ytApiLine = YT_API_READY
+      ? '📺 유튜브 구독자 자동 불러오기: <strong>켜짐</strong> (YouTube Data API 키가 config.js에 있어요)'
+      : '📺 유튜브 구독자 자동 불러오기: <strong>꺼짐</strong> — <code>config.js</code>의 <code>YOUTUBE_API_KEY</code>를 넣으면 켜져요.';
+    const aiLine = ui.aiServerMode === 'gemini'
+      ? '🤖 우리 집 AI: <strong>Gemini 연결됨</strong> (<code>/api/chat</code> 서버를 거쳐요)'
+      : '🤖 우리 집 AI: <strong>체험(데모) 모드</strong> — Cloudflare Pages에 배포하고 <code>GEMINI_API_KEY</code>를 넣으면 Gemini가 답해요.';
+
+    /* 🔔 알림 설정 화면 값 */
+    const ns = NOTIFY.state();
+    const soundNowText = ns.soundChoice === 'chime'
+      ? '지금은 기본 차임 ‘따다~’ 합성음으로 울려요.'
+      : (ns.soundAvail[ns.soundChoice] === 'missing'
+        ? '음성 파일을 찾지 못해 기본 차임으로 대신 울려요.'
+        : '지금은 “' + esc(ns.soundLabel) + '” 목소리 알림음으로 울려요 🎤');
+    const soundOptionsHTML = Object.keys(NOTIFY_SOUNDS).map((key) => {
+      const s = NOTIFY_SOUNDS[key];
+      const on = ns.soundChoice === key;
+      const missing = key !== 'chime' && ns.soundAvail[key] === 'missing';
+      return '<button type="button" class="sound-option' + (on ? ' active' : '') + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" data-action="pick-sound" data-sound="' + escAttr(key) + '">' +
+        '<span class="sound-radio" aria-hidden="true">' + (on ? '✓' : '') + '</span>' +
+        '<span class="sound-meta"><strong>' + esc(s.label) + '</strong>' +
+          '<span class="sound-sub">' + (key === 'chime' ? 'Web Audio 합성 차임 (따다~)' : (missing ? '파일 없음 · 기본 차임으로 대체' : 'sounds/' + esc(s.file))) + '</span>' +
+        '</span>' +
+        (on ? '<span class="sound-playing" aria-hidden="true">🔊</span>' : '') +
+      '</button>';
+    }).join('');
+    const targetChip = (kind, label, on) =>
+      '<button type="button" class="nt-chip' + (on ? ' on' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" data-action="toggle-notify-target" data-kind="' + kind + '">' +
+        '<span class="nt-check" aria-hidden="true">' + (on ? '✓' : '＋') + '</span>' + label + '</button>';
+    const push = ns.push;
+
+    dom.settingsBody.innerHTML =
+      '<div class="settings-top">' +
+        '<button type="button" class="btn btn-ghost btn-back" data-action="close-settings">← 돌아가기</button>' +
+        '<h2 class="view-title">⚙️ 설정</h2>' +
+      '</div>' +
+
+      '<section class="card settings-card">' +
+        '<h3>👨‍👩‍👧‍👦 가족 구성원 <span class="muted">(' + state.family_members.length + '명)</span></h3>' +
+        '<p class="hint">이름·이모지·색상을 우리 가족에 맞게 바꿔 보세요. 새 구성원도 추가할 수 있어요.</p>' +
+        '<ul class="member-list">' + state.family_members.map(m =>
+          '<li class="member-row">' +
+            '<span class="avatar" style="background:' + hexToRgba(m.color, 0.18) + ';border-color:' + hexToRgba(m.color, 0.5) + '">' + esc(m.emoji) + '</span>' +
+            '<div class="member-info"><strong>' + esc(m.name) + '</strong><span class="swatch" style="background:' + escAttr(m.color) + '"></span>' + (m.id === cur ? '<span class="chip cur">나</span>' : '') + '</div>' +
+            '<button type="button" class="mini-btn" data-action="edit-member" data-id="' + escAttr(m.id) + '" aria-label="' + escAttr(m.name) + ' 수정" title="수정">✏️</button>' +
+            '<button type="button" class="mini-btn" data-action="delete-member" data-id="' + escAttr(m.id) + '" aria-label="' + escAttr(m.name) + ' 삭제" title="삭제">🗑️</button>' +
+          '</li>').join('') + '</ul>' +
+        '<button type="button" class="btn btn-ghost" data-action="add-member">＋ 가족 구성원 추가</button>' +
+      '</section>' +
+
+      '<section class="card settings-card">' +
+        '<h3>🙋 지금 나는 누구?</h3>' +
+        '<p class="hint">메시지·일정을 남길 때 작성자로 표시돼요. 언제든 바꿀 수 있어요.</p>' +
+        '<div class="member-pick-row">' + state.family_members.map(m =>
+          '<button type="button" class="member-pick' + (m.id === cur ? ' active' : '') + '" data-action="switch-member" data-id="' + escAttr(m.id) + '" style="--mc:' + escAttr(m.color) + '">' +
+            '<span class="avatar xs" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' +
+            '<span>' + esc(m.name) + '</span>' +
+            (m.id === cur ? '<span class="pick-check" aria-hidden="true">✓</span>' : '') +
+          '</button>').join('') + '</div>' +
+      '</section>' +
+
+      '<section class="card settings-card" id="notify-settings-card">' +
+        '<h3>🔔 알림 설정</h3>' +
+        '<p class="hint">가족이 새 채팅·공지를 남기거나, 나에게 할 일을 맡기거나, 새 식당 투표를 열면 ‘따다~’ 소리와 배너로 알려 줘요.</p>' +
+        '<div class="switch-row">' +
+          '<div><strong>🔔 알림음 켜기</strong><p class="hint">' + soundNowText + '</p></div>' +
+          '<button type="button" class="switch' + (ns.sound ? ' on' : '') + '" role="switch" aria-checked="' + (ns.sound ? 'true' : 'false') + '" data-action="toggle-notify-sound" aria-label="알림음 켜기 끄기"><span class="knob"></span></button>' +
+        '</div>' +
+        '<div class="notify-block">' +
+          '<span class="field-label">알림음 선택</span>' +
+          '<div class="sound-options" role="radiogroup" aria-label="알림음 선택">' + soundOptionsHTML + '</div>' +
+        '</div>' +
+        '<div class="notify-block">' +
+          '<span class="field-label">알림 대상</span>' +
+          '<div class="notify-target-chips" role="group" aria-label="알림 대상">' +
+            targetChip('chat', '💬 채팅·📌 공지', ns.chat) +
+            targetChip('chore', '✅ 할 일', ns.chore) +
+            targetChip('poll', '🍽️ 투표', ns.poll) +
+          '</div>' +
+        '</div>' +
+        '<div class="row-actions wrap">' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="notify-test-sound">🔊 알림음 테스트 (따다~)</button>' +
+        '</div>' +
+        '<p class="hint small">소리는 이 기기에서만 울려요. 처음 한 번 화면을 톡 누르면 브라우저가 소리를 허용해요.</p>' +
+      '</section>' +
+
+      '<section class="card settings-card" id="notify-push-card">' +
+        '<h3>📲 휴대폰 알림 (웹 푸시)</h3>' +
+        '<p class="hint">앱을 닫아 두어도 폰 알림으로 알려 주는 기능이에요. (HTTPS 배포 후 사용 가능 · 안드로이드 Chrome 추천)</p>' +
+        '<div class="push-status ' + push.key + '">' +
+          '<span class="push-dot" aria-hidden="true"></span>' +
+          '<strong>' + esc(push.label) + '</strong>' +
+          '<span class="push-detail">' + esc(push.detail) + '</span>' +
+        '</div>' +
+        '<div class="row-actions wrap">' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="enable-push">📲 휴대폰 알림(웹 푸시) 켜기</button>' +
+        '</div>' +
+        '<p class="hint small">' + (ns.vapidKey
+            ? '✅ VAPID 키가 설정돼 있어요. 푸시 서버를 연결하면 화면이 꺼져 있어도 알림이 와요.'
+            : '※ 지금은 앱을 열고 있을 때 알림이 울려요. <code>config.js</code>의 <code>VAPID_PUBLIC_KEY</code>와 푸시 서버를 연결하면 화면이 꺼져 있어도 알림이 와요.') + '</p>' +
+      '</section>' +
+
+      '<section class="card settings-card">' +
+        '<h3>🔒 가족 입장 잠금 (간단 PIN)</h3>' +
+        '<div class="switch-row">' +
+          '<div><strong>' + (settings.pinEnabled ? '잠금이 켜져 있어요' : '잠금이 꺼져 있어요') + '</strong>' +
+          '<p class="hint">앱을 열 때 가족 비밀번호(PIN)를 물어봐요.</p></div>' +
+          '<button type="button" class="switch' + (settings.pinEnabled ? ' on' : '') + '" role="switch" aria-checked="' + (settings.pinEnabled ? 'true' : 'false') + '" data-action="toggle-pin" aria-label="PIN 잠금 켜기 끄기"><span class="knob"></span></button>' +
+        '</div>' +
+        (settings.pinEnabled
+          ? '<div class="row-actions">' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-action="change-pin">PIN 바꾸기</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-action="lock-now">지금 잠그기</button>' +
+            '</div>'
+          : '') +
+        '<p class="hint small">※ 이 잠금은 아이들이 잠깐 못 들어오게 하는 <strong>간단 장치</strong>예요. PIN을 잊으면 잠금 화면의 ‘PIN을 잊었어요’로 풀 수 있어요. 인터넷에 공개 배포해 진짜 보호가 필요하면 <code>DEPLOY_GUIDE.md</code>의 Supabase Auth 안내를 참고하세요.</p>' +
+      '</section>' +
+
+      '<section class="card settings-card">' +
+        '<h3>💾 저장 방식 · 연결 상태</h3>' + modeBox +
+        '<p class="hint small">' + ytApiLine + '</p>' +
+        '<p class="hint small">' + aiLine + '</p>' +
+      '</section>' +
+
+      '<section class="card settings-card">' +
+        '<h3>🧰 데이터 관리</h3>' +
+        '<div class="row-actions wrap">' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="export-json">📤 JSON으로 내보내기</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="reset-sample">🔄 예시 데이터로 되돌리기</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm danger" data-action="clear-content">🧹 내용만 모두 지우기</button>' +
+        '</div>' +
+        '<p class="hint small">‘예시 데이터로 되돌리기’는 지금 내용을 지우고 처음 예시 상태(5인 가족 · 예시 채널 6개 · 예시 학습/게임 포함)로 돌아가요. ‘내용만 모두 지우기’는 가족 구성원과 설정은 남겨요.</p>' +
+      '</section>' +
+
+      '<p class="app-foot">우리 가족 허브 · 1차 버전 · ' + (mode === 'cloud' ? 'Supabase 실시간 모드' : '로컬 체험 모드') + '</p>';
+  }
+
+  /* ---------- 구성원 추가/수정/삭제 ---------- */
+  function openMemberModal(member) {
+    const isEdit = !!member;
+    const m = member || { name: '', emoji: '🙂', color: COLOR_PRESETS[1] };
+    const emojiGrid = EMOJI_PRESETS.map(e => '<button type="button" class="emoji-pick" data-emoji="' + e + '">' + e + '</button>').join('');
+    const colorRow = COLOR_PRESETS.map(c => '<button type="button" class="color-pick' + (c.toLowerCase() === String(m.color).toLowerCase() ? ' active' : '') + '" data-color="' + c + '" style="background:' + c + '" aria-label="색상 ' + c + '"></button>').join('');
+    openFormModal({
+      title: isEdit ? '✏️ 가족 구성원 수정' : '👋 가족 구성원 추가',
+      submitLabel: isEdit ? '저장' : '추가하기',
+      fieldsHTML:
+        '<label class="field"><span class="field-label">이름</span><input class="input" name="name" type="text" maxlength="12" required placeholder="예: 할머니" value="' + escAttr(m.name) + '" autocomplete="off"></label>' +
+        '<div class="field"><span class="field-label">이모지</span>' +
+          '<div class="emoji-row"><input class="input emoji-input" name="emoji" type="text" maxlength="8" value="' + escAttr(m.emoji) + '" aria-label="이모지 직접 입력">' +
+          '<div class="emoji-grid">' + emojiGrid + '</div></div>' +
+        '</div>' +
+        '<div class="field"><span class="field-label">색상</span>' +
+          '<div class="color-row">' + colorRow +
+            '<label class="color-custom" title="직접 고르기"><input type="color" name="color" value="' + escAttr(m.color) + '" aria-label="색상 직접 고르기"><span aria-hidden="true">🎨</span></label>' +
+          '</div>' +
+        '</div>',
+      onMount(form) {
+        const emojiInput = form.querySelector('input[name="emoji"]');
+        const colorInput = form.querySelector('input[name="color"]');
+        $$('.emoji-pick', form).forEach(b => b.addEventListener('click', () => {
+          emojiInput.value = b.dataset.emoji;
+          $$('.emoji-pick', form).forEach(x => x.classList.toggle('active', x === b));
+        }));
+        $$('.color-pick', form).forEach(b => b.addEventListener('click', () => {
+          colorInput.value = b.dataset.color;
+          $$('.color-pick', form).forEach(x => x.classList.toggle('active', x === b));
+        }));
+        if (colorInput) colorInput.addEventListener('input', () => {
+          $$('.color-pick', form).forEach(x => x.classList.toggle('active', x.dataset.color.toLowerCase() === colorInput.value.toLowerCase()));
+        });
+      },
+      onSubmit: async (fd) => {
+        const name = String(fd.get('name') || '').trim();
+        if (!name) { toast('이름을 입력해 주세요.'); return false; }
+        const dup = state.family_members.some(x => x.name === name && (!isEdit || x.id !== m.id));
+        if (dup) { toast('같은 이름의 구성원이 이미 있어요.'); return false; }
+        let emoji = String(fd.get('emoji') || '').trim() || '🙂';
+        if (emoji.length > 8) emoji = emoji.slice(0, 8);
+        let color = String(fd.get('color') || '').trim();
+        if (!/^#[0-9a-fA-F]{6}$/.test(color)) color = '#F26B4D';
+        const row = { name: name.slice(0, 12), emoji: emoji, color: color };
+        if (isEdit) await adapter.update('family_members', m.id, row);
+        else await adapter.insert('family_members', Object.assign({ created_at: nowISO() }, row));
+        renderAll();
+        toast(isEdit ? '구성원 정보를 수정했어요.' : '가족 구성원을 추가했어요! 🎉', 'success');
+      }
+    });
+  }
+
+  async function deleteMember(id) {
+    const m = state.family_members.find(x => x.id === id);
+    if (!m) return;
+    if (state.family_members.length <= 1) { toast('가족 구성원은 최소 한 명은 있어야 해요.'); return; }
+    const ok = await uiConfirm({
+      title: '가족 구성원 삭제',
+      message: '「' + m.emoji + ' ' + m.name + '」을(를) 가족에서 삭제할까요?\n' +
+        '· 남긴 글·일정은 ‘나간 멤버’로 표시돼요.\n· 이 사람의 투표·전화수업·학습 기록은 함께 삭제되고, 담당자는 ‘미정’이 돼요.',
+      confirmText: '삭제', danger: true
+    });
+    if (!ok) return;
+    await adapter.deleteWhere('poll_votes', { voter_id: id });
+    await adapter.deleteWhere('academy_schedules', { child_id: id });
+    await adapter.deleteWhere('phone_classes', { child_id: id });
+    await adapter.deleteWhere('math_progress', { child_id: id });
+    await adapter.updateWhere('messages', { author_id: id }, { author_id: null });
+    await adapter.updateWhere('events', { author_id: id }, { author_id: null });
+    await adapter.updateWhere('chores', { assignee_id: id }, { assignee_id: null });
+    await adapter.updateWhere('game_tasks', { assignee_id: id }, { assignee_id: null });
+    await adapter.updateWhere('youtube_channels', { owner_id: id }, { owner_id: null });
+    await adapter.remove('family_members', id);
+    if (ui.studyFilter === id) ui.studyFilter = 'all';
+    if (ui.ytFilter === id) ui.ytFilter = 'all';
+    if (settings.currentMemberId === id) {
+      settings.currentMemberId = null;
+      saveSettings();
+    }
+    renderAll();
+    toast('가족 구성원을 삭제했어요.');
+    if (!getCurrentMember()) { await afterUnlock(); }
+  }
+
+  /* ---------- PIN ---------- */
+  function openPinSetModal(titleText) {
+    openFormModal({
+      title: titleText || '🔒 가족 입장 잠금 켜기',
+      submitLabel: '잠금 켜기',
+      fieldsHTML:
+        '<p class="form-lead">앱을 열 때 물어볼 <strong>숫자 PIN(4~6자리)</strong>을 정해 주세요. 가족끼리만 아는 번호로!</p>' +
+        '<label class="field"><span class="field-label">새 PIN</span><input class="input pin-field" name="pin1" type="password" inputmode="numeric" maxlength="6" placeholder="예: 1234" required autocomplete="off"></label>' +
+        '<label class="field"><span class="field-label">PIN 한 번 더</span><input class="input pin-field" name="pin2" type="password" inputmode="numeric" maxlength="6" placeholder="같은 번호를 한 번 더" required autocomplete="off"></label>' +
+        '<p class="hint small">※ 간단한 가족용 잠금이에요. PIN을 잊으면 잠금 화면의 ‘PIN을 잊었어요’로 풀 수 있어요.</p>',
+      onSubmit: async (fd) => {
+        const p1 = String(fd.get('pin1') || '').trim();
+        const p2 = String(fd.get('pin2') || '').trim();
+        if (!/^\d{4,6}$/.test(p1)) { toast('PIN은 숫자 4~6자리로 정해 주세요.'); return false; }
+        if (p1 !== p2) { toast('두 번 입력한 PIN이 서로 달라요.'); return false; }
+        const salt = uid();
+        settings.pinSalt = salt;
+        settings.pinHash = hashPin(p1, salt);
+        settings.pinEnabled = true;
+        saveSettings();
+        try { sessionStorage.setItem(SESSION_UNLOCK_KEY, '1'); } catch (e) { /* ignore */ }
+        renderAll();
+        toast('🔒 가족 잠금을 켰어요! 다음에 앱을 열 때 PIN을 물어봐요.', 'success');
+      }
+    });
+  }
+
+  async function togglePinSetting() {
+    if (settings.pinEnabled) {
+      const ok = await uiConfirm({ title: '잠금 끄기', message: '가족 입장 잠금(PIN)을 끌까요?\n끄면 앱을 열 때 비밀번호를 묻지 않아요.', confirmText: '잠금 끄기', danger: true });
+      if (!ok) return;
+      settings.pinEnabled = false; settings.pinHash = ''; settings.pinSalt = '';
+      saveSettings();
+      renderAll();
+      toast('잠금을 껐어요.');
+    } else {
+      openPinSetModal('🔒 가족 입장 잠금 켜기');
+    }
+  }
+
+  function isSessionUnlocked() {
+    try { return sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1'; } catch (e) { return false; }
+  }
+  function showLockScreen() {
+    const el = document.getElementById('lock-overlay');
+    if (!el) return;
+    el.classList.add('open');
+    setTimeout(() => {
+      const inp = document.getElementById('lock-input');
+      if (inp) { inp.value = ''; try { inp.focus(); } catch (e) { /* ignore */ } }
+    }, 120);
+  }
+  function hideLockScreen() {
+    const el = document.getElementById('lock-overlay');
+    if (el) el.classList.remove('open');
+  }
+  function lockNow() {
+    try { sessionStorage.removeItem(SESSION_UNLOCK_KEY); } catch (e) { /* ignore */ }
+    closeOverlay();
+    showLockScreen();
+  }
+
+  function handleLockSubmit(e) {
+    e.preventDefault();
+    const input = document.getElementById('lock-input');
+    const errEl = document.getElementById('lock-error');
+    const val = input ? String(input.value || '').trim() : '';
+    if (!/^\d{4,6}$/.test(val) || hashPin(val, settings.pinSalt) !== settings.pinHash) {
+      if (errEl) errEl.textContent = 'PIN이 맞지 않아요. 다시 입력해 주세요.';
+      const card = document.querySelector('.lock-card');
+      if (card) { card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); }
+      if (input) { input.value = ''; input.focus(); }
+      return;
+    }
+    if (errEl) errEl.textContent = '';
+    if (input) input.value = '';
+    try { sessionStorage.setItem(SESSION_UNLOCK_KEY, '1'); } catch (e2) { /* ignore */ }
+    hideLockScreen();
+    afterUnlock();
+    toast('🔓 잠금이 풀렸어요!', 'success');
+  }
+
+  async function handleLockForgot() {
+    const ok = await uiConfirm({
+      title: 'PIN을 잊었어요',
+      message: 'PIN 잠금을 끄고 앱을 열까요?\n가족끼리 정한 간단 잠금이니, 들어간 뒤 ⚙️ 설정에서 다시 켤 수 있어요.',
+      confirmText: '잠금 끄고 열기'
+    });
+    if (!ok) return;
+    settings.pinEnabled = false; settings.pinHash = ''; settings.pinSalt = '';
+    saveSettings();
+    try { sessionStorage.setItem(SESSION_UNLOCK_KEY, '1'); } catch (e) { /* ignore */ }
+    hideLockScreen();
+    afterUnlock();
+    toast('잠금을 끄고 열었어요. 설정에서 다시 켤 수 있어요.');
+  }
+
+  /* ---------- 데이터 내보내기 / 초기화 ---------- */
+  function exportJSON() {
+    try {
+      const data = Object.assign({ app: '우리 가족 허브', exportedAt: nowISO(), mode: mode, familyCode: FAMILY_CODE }, snapshotData());
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'family-hub-backup-' + todayStr() + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 3000);
+      toast('📤 백업 파일을 내려받았어요!', 'success');
+    } catch (e) {
+      console.error(e);
+      toast('백업 파일을 만들지 못했어요.', 'error');
+    }
+  }
+
+  async function resetToSample() {
+    const ok = await uiConfirm({
+      title: '🔄 예시 데이터로 되돌리기',
+      message: '지금 있는 모든 내용이 지워지고\n처음 예시 상태(5인 가족 · 예시 채널 6개 · 예시 학습/게임 포함)로 돌아가요.\n계속할까요?',
+      confirmText: '예시로 되돌리기', danger: true
+    });
+    if (!ok) return;
+    await adapter.replaceAllWithSample();
+    const first = state.family_members[0];
+    if (first) { settings.currentMemberId = first.id; settings.onboarded = true; saveSettings(); }
+    const now = new Date();
+    ui.calMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    ui.selectedDate = todayStr();
+    ui.choreDate = todayStr();
+    ui.studyDay = todayDayKey();
+    ui.studyFilter = 'all';
+    ui.ytFilter = 'all';
+    hideWelcome();
+    renderAll();
+    toast('🔄 예시 데이터로 되돌렸어요!', 'success');
+  }
+
+  async function clearAllContent() {
+    const ok = await uiConfirm({
+      title: '🧹 내용만 모두 지우기',
+      message: '채팅·일정·식당 투표·할 일·게임·유튜브·학습 내용을 모두 지워요.\n가족 구성원(이름·이모지·색상)과 설정은 그대로 남아요. 계속할까요?',
+      confirmText: '모두 지우기', danger: true
+    });
+    if (!ok) return;
+    await adapter.clearContent();
+    renderAll();
+    toast('내용을 모두 지웠어요. 새로 시작해 보세요!');
+  }
+
+  /* ---------- 첫 방문: 나는 누구? ---------- */
+  function renderWelcomeMembers() {
+    if (!dom.welcomeMembers) return;
+    dom.welcomeMembers.innerHTML = state.family_members.map(m =>
+      '<button type="button" class="welcome-member" data-welcome="' + escAttr(m.id) + '" style="--mc:' + escAttr(m.color) + '">' +
+        '<span class="avatar welcome-avatar" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' +
+        '<span class="wm-name">' + esc(m.name) + '</span>' +
+      '</button>').join('');
+  }
+  function showWelcome() {
+    if (!dom.welcomeOverlay) return;
+    renderWelcomeMembers();
+    dom.welcomeOverlay.classList.add('open');
+  }
+  function hideWelcome() {
+    if (dom.welcomeOverlay) dom.welcomeOverlay.classList.remove('open');
+  }
+  function selectWelcomeMember(id) {
+    if (!state.family_members.some(m => m.id === id)) return;
+    settings.currentMemberId = id;
+    settings.onboarded = true;
+    saveSettings();
+    hideWelcome();
+    updateChatPlaceholder();
+    renderAll();
+    const m = memberOf(id);
+    toast(m.emoji + ' ' + m.name + ', 반가워요! 우리 가족 허브에 오신 걸 환영해요!', 'success');
+  }
+
+  function openMemberPicker() {
+    const body = '<p class="sheet-lead">지금 누구로 사용할까요? 메시지·일정의 작성자로 표시돼요.</p>' +
+      '<div class="pick-list">' + state.family_members.map(m =>
+        '<button type="button" class="pick-row' + (settings.currentMemberId === m.id ? ' active' : '') + '" data-pick="' + escAttr(m.id) + '" style="--mc:' + escAttr(m.color) + '">' +
+          '<span class="avatar" style="background:' + hexToRgba(m.color, 0.18) + '">' + esc(m.emoji) + '</span>' +
+          '<span class="pick-name">' + esc(m.name) + '</span>' +
+          (settings.currentMemberId === m.id ? '<span class="pick-check" aria-hidden="true">✓</span>' : '') +
+        '</button>').join('') + '</div>';
+    openSheet({
+      title: '🙋 나는 누구?',
+      className: 'pick-sheet',
+      body: body,
+      onMount(sheet) {
+        $$('[data-pick]', sheet).forEach(btn => btn.addEventListener('click', () => {
+          const id = btn.dataset.pick;
+          closeOverlay();
+          setCurrentMember(id);
+        }));
+      }
+    });
+  }
+
+  async function afterUnlock() {
+    const cur = getCurrentMember();
+    if (!cur) showWelcome();
+    else { hideWelcome(); updateChatPlaceholder(); }
+    showView(ui.settingsOpen ? 'settings' : ui.tab);
+    renderAll();
+    if (ui.tab === 'chat' && cur) requestAnimationFrame(scrollChatToBottom);
+    if (ui.tab === 'ai' && cur) requestAnimationFrame(scrollAIMessages);
+  }
+
+  /* ===================================================================
+     18. 액션 맵 (data-action)
+     =================================================================== */
+  const ACTIONS = {
+    'close-sheet': () => closeOverlay(),
+    'close-settings': () => closeSettings(),
+
+    /* 채팅 */
+    'unpin': (el) => togglePinMessage(el.dataset.id),
+    'msg-menu': (el) => openMessageMenu(el.dataset.id),
+
+    /* 일정 */
+    'cal-prev': () => shiftCalMonth(-1),
+    'cal-next': () => shiftCalMonth(1),
+    'cal-today': () => { const n = new Date(); ui.calMonth = new Date(n.getFullYear(), n.getMonth(), 1); ui.selectedDate = todayStr(); renderAll(); },
+    'select-date': (el) => { ui.selectedDate = el.dataset.date; renderAll(); },
+    'goto-date': (el) => { const ds = el.dataset.date; ui.selectedDate = ds; const d = fromDateStr(ds); ui.calMonth = new Date(d.getFullYear(), d.getMonth(), 1); renderAll(); },
+    'add-event': () => openEventModal(null),
+    'edit-event': (el) => { const ev = state.events.find(e => e.id === el.dataset.id); if (ev) openEventModal(ev); },
+    'delete-event': (el) => deleteEvent(el.dataset.id),
+
+    /* 식당 투표 */
+    'new-poll': () => openPollModal(),
+    'poll-menu': (el) => openPollMenu(el.dataset.id),
+    'add-option': (el) => openOptionModal(el.dataset.poll, null),
+    'edit-option': (el) => { const o = state.poll_options.find(x => x.id === el.dataset.id); if (o) openOptionModal(o.poll_id, o); },
+    'delete-option': (el) => deleteOption(el.dataset.id),
+    'vote': (el) => votePoll(el.dataset.poll, el.dataset.option),
+    'close-poll': (el) => closePoll(el.dataset.id),
+    'reopen-poll': (el) => reopenPoll(el.dataset.id),
+    'delete-poll': (el) => deletePoll(el.dataset.id),
+
+    /* 할 일 */
+    'chore-prev': () => { ui.choreDate = addDaysStr(ui.choreDate || todayStr(), -1); renderChores(); },
+    'chore-next': () => { ui.choreDate = addDaysStr(ui.choreDate || todayStr(), 1); renderChores(); },
+    'chore-today': () => { ui.choreDate = todayStr(); renderChores(); },
+    'add-chore': () => openChoreModal(null),
+    'edit-chore': (el) => { const c = state.chores.find(x => x.id === el.dataset.id); if (c) openChoreModal(c); },
+    'delete-chore': (el) => deleteChore(el.dataset.id),
+    'toggle-chore': (el) => toggleChore(el.dataset.id),
+    'pick-assignee': (el) => openAssigneePicker(el.dataset.id),
+    'random-chores': () => randomAssignChores(),
+
+    /* 게임 */
+    'add-game': (el) => openGameModal(null, el.dataset.status || 'idea'),
+    'edit-game': (el) => { const g = state.game_tasks.find(x => x.id === el.dataset.id); if (g) openGameModal(g, g.status); },
+    'advance-game': (el) => advanceGame(el.dataset.id),
+    'delete-game': (el) => deleteGame(el.dataset.id),
+
+    /* 유튜브 */
+    'add-channel': () => openChannelModal(null),
+    'edit-channel': (el) => { const c = state.youtube_channels.find(x => x.id === el.dataset.id); if (c) openChannelModal(c); },
+    'delete-channel': (el) => deleteChannel(el.dataset.id),
+    'yt-save-quick': (el) => saveQuickYt(el.dataset.id),
+    'yt-sync': (el) => syncYoutubeSubscribers(el.dataset.id),
+    'yt-basis': (el) => { settings.ytBasis = el.dataset.basis || 'auto'; saveSettings(); renderYoutube(); },
+    'yt-filter': (el) => { ui.ytFilter = el.dataset.id || 'all'; renderYoutube(); },
+
+    /* 학습 */
+    'study-filter': (el) => { ui.studyFilter = el.dataset.id || 'all'; renderStudy(); },
+    'study-day': (el) => { ui.studyDay = el.dataset.day; renderStudy(); },
+    'add-academy': () => openAcademyModal(null),
+    'edit-academy': (el) => { const a = state.academy_schedules.find(x => x.id === el.dataset.id); if (a) openAcademyModal(a); },
+    'delete-academy': (el) => deleteAcademy(el.dataset.id),
+    'add-phone': () => openPhoneModal(null),
+    'edit-phone': (el) => { const p = state.phone_classes.find(x => x.id === el.dataset.id); if (p) openPhoneModal(p); },
+    'delete-phone': (el) => deletePhone(el.dataset.id),
+    'toggle-phone-done': (el) => togglePhoneDone(el.dataset.id),
+    'add-book': () => openBookModal(null),
+    'edit-book': (el) => { const b = state.math_progress.find(x => x.id === el.dataset.id); if (b) openBookModal(b); },
+    'delete-book': (el) => deleteBook(el.dataset.id),
+    'toggle-unit': (el) => toggleUnit(el.dataset.book, el.dataset.unit),
+    'delete-unit': (el) => deleteUnit(el.dataset.book, el.dataset.unit),
+
+    /* AI */
+    'ai-chip': (el) => sendAIMessage(el.dataset.q),
+    'ai-clear': () => clearAiChat(),
+
+    /* 설정 */
+    'add-member': () => openMemberModal(null),
+    'edit-member': (el) => { const m = state.family_members.find(x => x.id === el.dataset.id); if (m) openMemberModal(m); },
+    'delete-member': (el) => deleteMember(el.dataset.id),
+    'switch-member': (el) => setCurrentMember(el.dataset.id),
+    'toggle-pin': () => togglePinSetting(),
+    'change-pin': () => openPinSetModal('🔑 새 PIN 정하기'),
+    'lock-now': () => lockNow(),
+
+    /* 알림 */
+    'toggle-notify-sound': () => {
+      settings.notifySound = settings.notifySound === false;
+      saveSettings();
+      if (settings.notifySound) NOTIFY.play(true);
+      renderSettings();
+    },
+    'toggle-notify-target': (el) => {
+      const keyMap = { chat: 'notifyChat', chore: 'notifyChore', poll: 'notifyPoll' };
+      const k = keyMap[el.dataset.kind];
+      if (!k) return;
+      settings[k] = settings[k] === false;
+      saveSettings();
+      renderSettings();
+    },
+    'pick-sound': (el) => {
+      const key = el.dataset.sound;
+      if (!NOTIFY_SOUNDS[key]) return;
+      settings.notifySoundChoice = key;
+      saveSettings();
+      renderSettings();
+      NOTIFY.play(true, key);
+      toast('🔔 알림음을 ‘' + NOTIFY_SOUNDS[key].label + '’로 골랐어요.', 'success');
+    },
+    'notify-test-sound': () => {
+      NOTIFY.test();
+      toast('🔔 알림음 테스트 완료', 'success');
+    },
+    'enable-push': () => NOTIFY.enablePush(),
+
+    'export-json': () => exportJSON(),
+    'reset-sample': () => resetToSample(),
+    'clear-content': () => clearAllContent()
+  };
+
+  /* ===================================================================
+     19. 정적 요소 캐시 · 이벤트 연결
+     =================================================================== */
+  function cacheDom() {
+    const ids = ['app', 'header-date', 'btn-user', 'header-avatar', 'header-user-name', 'btn-settings',
+      'desktop-tabs', 'mobile-tabs', 'app-main', 'pinned-bar', 'chat-list', 'chat-form', 'chat-input', 'chat-send',
+      'cal-title', 'cal-grid', 'agenda-title', 'agenda-list', 'upcoming-list', 'polls-list',
+      'chore-date-label', 'chore-today-btn', 'chore-summary', 'chore-list',
+      'games-summary', 'games-board', 'yt-summary', 'yt-filter', 'yt-basis', 'yt-list',
+      'study-filter', 'study-body', 'ai-badge', 'ai-tts-toggle', 'ai-stop-tts', 'ai-hint', 'ai-messages', 'ai-chips', 'ai-form', 'ai-mic', 'ai-input', 'ai-send',
+      'settings-body', 'welcome-overlay', 'welcome-members', 'lock-overlay', 'lock-form', 'lock-input', 'lock-error', 'lock-forgot', 'overlay-root', 'toast-root'];
+    ids.forEach(id => {
+      dom[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
+    });
+    dom.btnSettings = document.getElementById('btn-settings');
+    dom.welcomeOverlay = document.getElementById('welcome-overlay');
+    dom.lockOverlay = document.getElementById('lock-overlay');
+    dom.overlayRoot = document.getElementById('overlay-root');
+    dom.app = document.getElementById('app');
+  }
+
+  function bindStaticEvents() {
+    if (dom.btnUser) dom.btnUser.addEventListener('click', openMemberPicker);
+    if (dom.btnSettings) dom.btnSettings.addEventListener('click', toggleSettings);
+
+    /* 알림음 자동재생 잠금 해제 — 첫 탭·클릭·키 입력 때 조용히 준비해 둬요 */
+    ['pointerdown', 'touchstart', 'keydown'].forEach((evt) => {
+      document.addEventListener(evt, () => NOTIFY.unlock(), { capture: true, passive: true });
+    });
+
+    /* 채팅 입력 */
+    if (dom.chatForm) {
+      dom.chatForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        Promise.resolve(sendMessage()).catch(handleAsyncError);
+      });
+    }
+    if (dom.chatInput) {
+      dom.chatInput.addEventListener('input', () => autoGrow(dom.chatInput, 120));
+      dom.chatInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          Promise.resolve(sendMessage()).catch(handleAsyncError);
+        }
+      });
+    }
+
+    /* AI 입력 / 마이크 / TTS */
+    if (dom.aiForm) {
+      dom.aiForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        Promise.resolve(sendAIMessage()).catch(handleAsyncError);
+      });
+    }
+    if (dom.aiInput) {
+      dom.aiInput.addEventListener('input', () => autoGrow(dom.aiInput, 110));
+      dom.aiInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          Promise.resolve(sendAIMessage()).catch(handleAsyncError);
+        }
+      });
+    }
+    if (dom.aiMic) dom.aiMic.addEventListener('click', toggleVoiceInput);
+    if (dom.aiTtsToggle) dom.aiTtsToggle.addEventListener('click', toggleTTS);
+    if (dom.aiStopTts) dom.aiStopTts.addEventListener('click', stopSpeaking);
+
+    /* 잠금 화면 */
+    if (dom.lockForm) dom.lockForm.addEventListener('submit', handleLockSubmit);
+    if (dom.lockForgot) dom.lockForgot.addEventListener('click', () => { Promise.resolve(handleLockForgot()).catch(handleAsyncError); });
+
+    /* 첫 방문 멤버 선택 */
+    if (dom.welcomeMembers) {
+      dom.welcomeMembers.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-welcome]');
+        if (b) selectWelcomeMember(b.dataset.welcome);
+      });
+    }
+
+    /* 전역 클릭 위임: data-action */
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      if (action === 'close-sheet') { e.preventDefault(); closeOverlay(); return; }
+      const fn = ACTIONS[action];
+      if (!fn) return;
+      e.preventDefault();
+      try {
+        const r = fn(el, e);
+        if (r && typeof r.catch === 'function') r.catch(handleAsyncError);
+      } catch (err) { handleAsyncError(err); }
+    });
+
+    /* 수학 단원 추가 폼 (동적 폼) */
+    document.addEventListener('submit', (e) => {
+      const form = e.target.closest ? e.target.closest('[data-unit-form]') : null;
+      if (!form) return;
+      e.preventDefault();
+      const bookId = form.dataset.book;
+      const input = form.querySelector('input[name="unitTitle"]');
+      const title = input ? String(input.value || '').trim() : '';
+      if (!title) { if (input) input.focus(); return; }
+      const book = state.math_progress.find(b => b.id === bookId);
+      if (!book) return;
+      const units = (Array.isArray(book.units) ? book.units : []).slice();
+      units.push({ id: uid(), title: title.slice(0, 40), done: false });
+      Promise.resolve()
+        .then(() => adapter.update('math_progress', bookId, { units: units }))
+        .then(() => {
+          renderAll();
+          const next = document.querySelector('[data-unit-form][data-book="' + bookId + '"] input');
+          if (next) next.focus();
+        })
+        .catch(handleAsyncError);
+    });
+
+    /* 유튜브 빠른 수정: Enter → 저장 */
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const inp = e.target.closest ? e.target.closest('[data-yt-quick]') : null;
+      if (!inp) return;
+      e.preventDefault();
+      const card = inp.closest('.yt-card');
+      if (card) Promise.resolve(saveQuickYt(card.dataset.id)).catch(handleAsyncError);
+    });
+
+    /* ESC: 시트 닫기 / 설정 닫기 */
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const root = document.getElementById('overlay-root');
+      if (root && root.classList.contains('open')) { closeOverlay(); return; }
+      if (ui.settingsOpen) closeSettings();
+    });
+  }
+
+  /* ===================================================================
+     20. 시작 (boot)
+     =================================================================== */
+  function initDates() {
+    const now = new Date();
+    ui.calMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    ui.selectedDate = todayStr();
+    ui.choreDate = todayStr();
+    ui.studyDay = todayDayKey();
+  }
+
+  async function boot() {
+    cacheDom();
+    buildTabs();
+    bindStaticEvents();
+    initDates();
+    speechSupported = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+    try { if (isTtsSupported()) window.speechSynthesis.getVoices(); } catch (e) { /* ignore */ }
+
+    await initAdapter();
+    await ensureMembersExist();
+
+    if (settings.lastTab && TABS.some(t => t.id === settings.lastTab)) ui.tab = settings.lastTab;
+    else ui.tab = 'chat';
+    showView(ui.tab);
+    renderAll();
+    NOTIFY.init();   // 알림음 파일 확인 + 서비스 워커(sw.js) 등록 (file://·http 에서는 조용히 건너뜀)
+
+    if (settings.pinEnabled && !isSessionUnlocked()) {
+      showLockScreen();
+    } else {
+      await afterUnlock();
+    }
+    if (ui.bootWarning) toast(ui.bootWarning, 'long');
+  }
+
+  /* 콘솔·자동 점검용: FamilyHubNotify.simulate('chat' | 'chore' | 'poll') 로 알림을 미리 울려 볼 수 있어요 */
+  window.FamilyHubNotify = {
+    state: () => NOTIFY.state(),
+    play: (force) => NOTIFY.play(force !== false),
+    test: () => NOTIFY.test(),
+    notify: (opts) => NOTIFY.notify(opts || {}),
+    registerSW: () => NOTIFY.registerSW(),
+    enablePush: () => NOTIFY.enablePush(),
+    simulate: (kind) => {
+      const me = getCurrentMember();
+      const other = state.family_members.find((m) => !me || m.id !== me.id) || { id: '__other', name: '가족', emoji: '🙂' };
+      if (kind === 'chore') {
+        notifyIncomingChore({ id: 'sim-chore', title: '설거지 하기', assignee_id: me ? me.id : '__me', due_date: todayStr(), done: false });
+      } else if (kind === 'poll') {
+        notifyIncomingPoll({ id: 'sim-poll', title: '오늘 저녁 메뉴 뭐 먹지?', status: 'open' });
+      } else {
+        notifyIncomingMessage({ id: 'sim-msg', author_id: other.id, text: '엄마! 나 도착했어 🏃', pinned: false });
+      }
+    }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { boot().catch(handleAsyncError); });
+  else boot().catch(handleAsyncError);
+
+})();

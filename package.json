@@ -1,0 +1,10 @@
+{
+  "name": "family-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "우리 집 전용 가족 허브 웹앱 — 순수 HTML/CSS/JS + Supabase(선택) + Cloudflare Pages Functions / Vercel(선택)",
+  "engines": {
+    "node": ">=18"
+  }
+}

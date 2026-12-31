@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>우리 가족 허브 🏡</title>
+  <meta name="description" content="우리 집 전용 가족 허브 — 채팅, 일정, 식당 투표, 할 일, 게임 개발 보드, 유튜브 수익화, 학습 보드, 우리 집 AI">
+  <meta name="theme-color" content="#FFF7F0">
+  <meta name="color-scheme" content="light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="가족 허브">
+
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <!-- Pretendard 폰트 (인터넷이 없으면 시스템 한글 폰트로 자동 대체돼요) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="app" id="app">
+
+  <!-- ============ 상단 헤더 ============ -->
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🏡</span>
+      <div class="brand-text">
+        <h1 class="brand-title">우리 가족 허브</h1>
+        <p class="brand-date" id="header-date"></p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="user-chip" id="btn-user" aria-label="지금 나는 누구인지 바꾸기" title="지금 나는 누구?">
+        <span class="avatar user-avatar" id="header-avatar">🙂</span>
+        <span class="user-name" id="header-user-name">누구?</span>
+        <span class="chev" aria-hidden="true">▾</span>
+      </button>
+      <button type="button" class="icon-btn" id="btn-settings" aria-label="설정" aria-expanded="false" title="설정">⚙️</button>
+    </div>
+  </header>
+
+  <!-- ============ 데스크톱 탭 바 ============ -->
+  <nav class="tabbar desktop-tabs" id="desktop-tabs" aria-label="주요 메뉴"></nav>
+
+  <!-- ============ 본문 ============ -->
+  <main class="app-main" id="app-main">
+
+    <!-- 1. 채팅 -->
+    <section class="view" id="view-chat" data-view="chat" aria-label="가족 채팅">
+      <div class="chat-layout">
+        <div id="pinned-bar" class="pinned-bar" hidden></div>
+        <div id="chat-list" class="chat-list" aria-live="polite"></div>
+        <form id="chat-form" class="chat-composer" autocomplete="off">
+          <textarea id="chat-input" class="chat-input" rows="1" maxlength="1000" placeholder="가족에게 메시지 남기기…" enterkeyhint="send" aria-label="메시지 입력"></textarea>
+          <button type="submit" id="chat-send" class="send-btn" aria-label="보내기">➤</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 2. 일정 -->
+    <section class="view" id="view-dates" data-view="dates" aria-label="가족 일정">
+      <div class="dates-grid">
+        <div class="card cal-card">
+          <div class="cal-head">
+            <button type="button" class="icon-btn round" data-action="cal-prev" aria-label="이전 달">‹</button>
+            <h2 class="cal-title" id="cal-title"></h2>
+            <div class="cal-head-right">
+              <button type="button" class="chip-today" data-action="cal-today">오늘</button>
+              <button type="button" class="icon-btn round" data-action="cal-next" aria-label="다음 달">›</button>
+            </div>
+          </div>
+          <div class="cal-weekdays">
+            <span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span>
+          </div>
+          <div class="cal-grid" id="cal-grid"></div>
+          <div class="cal-legend">
+            <span><i class="legend-dot"></i> 일정이 있는 날</span>
+            <span class="cal-legend-tip">날짜를 누르면 그날 일정을 볼 수 있어요</span>
+          </div>
+        </div>
+
+        <div class="agenda-col">
+          <div class="card agenda-card">
+            <div class="agenda-head">
+              <h3 id="agenda-title"></h3>
+              <button type="button" class="btn btn-primary btn-sm" data-action="add-event">＋ 일정</button>
+            </div>
+            <div id="agenda-list"></div>
+          </div>
+          <div class="upcoming-block">
+            <h3 class="upcoming-title">🗓️ 다가오는 일정</h3>
+            <div id="upcoming-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 식당 투표 -->
+    <section class="view" id="view-polls" data-view="polls" aria-label="식당 투표">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">🍽️ 식당 투표</h2>
+          <p class="view-sub">후보를 올리고 가족이 한 표씩! 가장 많은 표를 받은 곳이 오늘의 당첨 🎉</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="new-poll">＋ 새 투표</button>
+      </div>
+      <div id="polls-list"></div>
+    </section>
+
+    <!-- 4. 할 일 -->
+    <section class="view" id="view-chores" data-view="chores" aria-label="오늘 할 일">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">✅ 오늘 할 일</h2>
+          <p class="view-sub">집안일·준비물을 가족이 나눠서 해요. 담당자 칩을 누르면 바로 바꿀 수 있어요.</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="add-chore">＋ 할 일</button>
+      </div>
+      <div class="date-nav">
+        <button type="button" class="icon-btn round" data-action="chore-prev" aria-label="이전 날">‹</button>
+        <div class="date-nav-mid">
+          <strong id="chore-date-label"></strong>
+          <button type="button" class="chip-today" id="chore-today-btn" data-action="chore-today" hidden>오늘로</button>
+        </div>
+        <button type="button" class="icon-btn round" data-action="chore-next" aria-label="다음 날">›</button>
+      </div>
+      <div class="card chore-summary" id="chore-summary"></div>
+      <div id="chore-list"></div>
+    </section>
+
+    <!-- 5. 게임 개발 보드 -->
+    <section class="view" id="view-games" data-view="games" aria-label="가족 게임 개발 보드">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">🎮 가족 게임 개발 보드</h2>
+          <p class="view-sub">아이디어를 적고 → 만들고 → 테스트하고 → 완성! 온 가족이 함께 만드는 게임들</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="add-game" data-status="idea">＋ 새 아이디어</button>
+      </div>
+      <div class="card games-summary" id="games-summary"></div>
+      <div class="kanban" id="games-board"></div>
+    </section>
+
+    <!-- 6. 유튜브 수익화 트래커 -->
+    <section class="view" id="view-youtube" data-view="youtube" aria-label="유튜브 수익화 트래커">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">📺 유튜브 수익화 트래커</h2>
+          <p class="view-sub">채널별 구독자 수와 수익화까지 남은 거리를 한눈에!</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="add-channel">＋ 채널 추가</button>
+      </div>
+      <div id="yt-summary"></div>
+      <div class="yt-toolbar">
+        <div class="filter-row" id="yt-filter" role="group" aria-label="담당자별 채널 필터"></div>
+        <div class="seg-group" id="yt-basis" role="group" aria-label="진행률 계산 기준" title="진행률을 계산할 기준"></div>
+      </div>
+      <div id="yt-list"></div>
+      <p class="note-box">
+        ℹ️ <strong>수익화 기준</strong> — <strong>1단계(팬 펀딩·쇼핑 등)</strong>: 구독자 500명 · 최근 90일 업로드 3개 · (최근 1년 시청시간 3,000시간 또는 최근 90일 쇼츠 300만 회) /
+        <strong>2단계(광고 수익)</strong>: 구독자 1,000명 · (최근 1년 시청시간 4,000시간 또는 최근 90일 쇼츠 1,000만 회).<br>
+        ※ 구독자 수만 YouTube Data API로 자동 확인할 수 있고, <strong>시청시간·쇼츠 조회수·업로드 수는 YouTube Studio의 비공개 분석 지표</strong>라서 직접 입력해야 해요. (카드의 ⚡ 빠른 수정 이용)
+      </p>
+    </section>
+
+    <!-- 7. 학습 보드 -->
+    <section class="view" id="view-study" data-view="study" aria-label="학습 보드">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">📚 학습 보드</h2>
+          <p class="view-sub">학원 스케줄 · 전화영어/국어 · 수학 진도표를 아이별로 모아 봐요</p>
+        </div>
+      </div>
+      <div class="filter-row" id="study-filter" role="group" aria-label="아이별 필터"></div>
+      <div id="study-body"></div>
+    </section>
+
+    <!-- 8. 우리 집 AI -->
+    <section class="view" id="view-ai" data-view="ai" aria-label="우리 집 AI">
+      <div class="ai-layout">
+        <div class="ai-head">
+          <div>
+            <h2 class="view-title">🤖 우리 집 AI</h2>
+            <p class="view-sub">우리 집 일정·할 일·투표·게임·유튜브·학습 데이터를 알고 답해 주는 가족 도우미</p>
+          </div>
+          <span class="ai-badge" id="ai-badge">🤖 가족 데이터 연결됨</span>
+        </div>
+        <div class="ai-toolbar">
+          <button type="button" class="tts-toggle" id="ai-tts-toggle" aria-pressed="true">🔊 읽어주기 ON</button>
+          <button type="button" class="stop-tts" id="ai-stop-tts" hidden>⏹ 읽기 중지</button>
+          <button type="button" class="btn btn-ghost btn-sm ai-clear" data-action="ai-clear">🧹 대화 지우기</button>
+        </div>
+        <p class="ai-hint" id="ai-hint" hidden></p>
+        <div class="ai-messages" id="ai-messages" aria-live="polite"></div>
+        <div class="ai-chips" id="ai-chips"></div>
+        <form id="ai-form" class="ai-composer" autocomplete="off">
+          <button type="button" id="ai-mic" class="mic-btn" aria-label="마이크로 말해서 보내기" title="눌러서 말하면 말이 끝날 때 자동으로 전송돼요">🎤</button>
+          <textarea id="ai-input" class="chat-input" rows="1" maxlength="600" placeholder="질문을 적거나 🎤로 말해 보세요" enterkeyhint="send" aria-label="질문 입력"></textarea>
+          <button type="submit" id="ai-send" class="send-btn" aria-label="보내기">➤</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 설정 (탭이 아닌 헤더 ⚙️ 버튼으로 열려요) -->
+    <section class="view" id="view-settings" data-view="settings" aria-label="설정">
+      <div id="settings-body" class="settings-inner"></div>
+    </section>
+
+  </main>
+
+  <!-- ============ 모바일 하단 탭 바 (가로 스크롤 스냅) ============ -->
+  <nav class="tabbar mobile-tabs" id="mobile-tabs" aria-label="주요 메뉴"></nav>
+</div>
+
+<!-- ============ 첫 방문: 나는 누구? ============ -->
+<div id="welcome-overlay" class="welcome-overlay" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+  <div class="welcome-card">
+    <div class="welcome-hero" aria-hidden="true">🏡</div>
+    <h2 id="welcome-title">우리 가족 허브에 오신 걸 환영해요!</h2>
+    <p class="welcome-desc">
+      나는 누구인가요?<br>
+      골라 주시면 메시지·일정에 내 이름이 표시돼요.<br>
+      언제든 오른쪽 위에서 바꿀 수 있어요.
+    </p>
+    <div class="welcome-members" id="welcome-members"></div>
+    <p class="welcome-foot">가족 이름·이모지·색상은 ⚙️ 설정에서 자유롭게 바꿀 수 있어요.</p>
+  </div>
+</div>
+
+<!-- ============ 가족 입장 잠금 (간단 PIN) ============ -->
+<div id="lock-overlay" class="lock-overlay" role="dialog" aria-modal="true" aria-label="가족 입장 잠금">
+  <div class="lock-card">
+    <div class="lock-hero" aria-hidden="true">🔒</div>
+    <h2>우리 가족 허브</h2>
+    <p class="lock-desc">가족 비밀번호(PIN)를 입력해 주세요.</p>
+    <form id="lock-form" autocomplete="off">
+      <input id="lock-input" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••" aria-label="가족 PIN" autocomplete="off">
+      <div id="lock-error" class="lock-error" role="alert"></div>
+      <button type="submit" class="btn btn-primary btn-block">들어가기</button>
+    </form>
+    <button type="button" id="lock-forgot" class="link-btn">PIN을 잊었어요</button>
+  </div>
+</div>
+
+<!-- 시트/모달/확인창이 여기에 그려져요 -->
+<div id="overlay-root" class="overlay-root"></div>
+<div id="notify-root" class="notify-root" aria-live="polite"></div>
+<div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
